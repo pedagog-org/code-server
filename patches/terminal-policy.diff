@@ -1,0 +1,66 @@
+Index: code-server/lib/vscode/src/vs/platform/terminal/common/terminalPlatformConfiguration.ts
+===================================================================
+--- code-server.orig/lib/vscode/src/vs/platform/terminal/common/terminalPlatformConfiguration.ts
++++ code-server/lib/vscode/src/vs/platform/terminal/common/terminalPlatformConfiguration.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { Codicon, getAllCodicons } from '../../../base/common/codicons.js';
++import { PolicyCategory } from '../../../base/common/policy.js';
+ import { IJSONSchema, IJSONSchemaMap } from '../../../base/common/jsonSchema.js';
+ import { OperatingSystem, Platform, PlatformToString } from '../../../base/common/platform.js';
+ import { localize } from '../../../nls.js';
+@@ -119,6 +120,17 @@ const terminalPlatformConfiguration: IConfigurationNode = {
+ 			markdownDescription: localize('terminal.integrated.automationProfile.linux', "The terminal profile to use on Linux for automation-related terminal usage like tasks and debug."),
+ 			type: ['object', 'null'],
+ 			default: null,
++			policy: {
++				name: 'TerminalAutomationProfileLinux',
++				category: PolicyCategory.IntegratedTerminal,
++				minimumVersion: '1.151',
++				localization: {
++					description: {
++						key: 'terminal.integrated.automationProfile.linux.policy',
++						value: localize('terminal.integrated.automationProfile.linux.policy', "The terminal profile to use on Linux for tasks and debugging."),
++					}
++				},
++			},
+ 			'anyOf': [
+ 				{ type: 'null' },
+ 				terminalAutomationProfileSchema
+@@ -341,6 +353,17 @@ const terminalPlatformConfiguration: IConfigurationNode = {
+ 			restricted: true,
+ 			markdownDescription: createTerminalProfileMarkdownDescription(Platform.Linux),
+ 			type: 'object',
++			policy: {
++				name: 'TerminalProfilesLinux',
++				category: PolicyCategory.IntegratedTerminal,
++				minimumVersion: '1.151',
++				localization: {
++					description: {
++						key: 'terminal.integrated.profiles.linux.policy',
++						value: localize('terminal.integrated.profiles.linux.policy', "The terminal profiles available on Linux."),
++					}
++				},
++			},
+ 			default: {
+ 				'bash': {
+ 					path: 'bash',
+@@ -456,6 +479,17 @@ export function registerTerminalDefaultProfileConfiguration(detectedProfiles?: {
+ 				markdownDescription: localize('terminal.integrated.defaultProfile.linux', "The default terminal profile on Linux."),
+ 				type: ['string', 'null'],
+ 				default: null,
++				policy: {
++					name: 'TerminalDefaultProfileLinux',
++					category: PolicyCategory.IntegratedTerminal,
++					minimumVersion: '1.151',
++					localization: {
++						description: {
++							key: 'terminal.integrated.defaultProfile.linux.policy',
++							value: localize('terminal.integrated.defaultProfile.linux.policy', "The default terminal profile on Linux."),
++						}
++					},
++				},
+ 				enum: detectedProfiles?.os === OperatingSystem.Linux ? profileEnum?.values : undefined,
+ 				markdownEnumDescriptions: detectedProfiles?.os === OperatingSystem.Linux ? profileEnum?.markdownDescriptions : undefined
+ 			},

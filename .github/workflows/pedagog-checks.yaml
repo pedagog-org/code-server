@@ -132,19 +132,22 @@ jobs:
         with:
           name: ${{ inputs.package-artifact || 'pedagog-linux-x64-package' }}
           path: package
-      # A push build is package.tar.gz (./release); a release build is the standalone
-      # code-server-<version>-linux-amd64.tar.gz.
+      # A release build has the standalone code-server-<version>-linux-amd64.tar.gz (what the deb
+      # holds). Its package.tar.gz is the npm package, without node_modules, so it isn't used. A
+      # push build is package.tar.gz holding ./release.
       - name: Unpack the package into ./release
         run: |
           set -euo pipefail
           shopt -s nullglob
-          if [[ -f package/package.tar.gz ]]; then
-            tar -xzf package/package.tar.gz
-          else
-            standalone=(package/code-server-*-linux-amd64.tar.gz)
-            [[ ${#standalone[@]} -eq 1 ]] || { echo "::error::Expected one linux-amd64 tarball, got: $(ls package)"; exit 1; }
+          standalone=(package/code-server-*-linux-amd64.tar.gz)
+          if [[ ${#standalone[@]} -eq 1 ]]; then
             mkdir release
             tar -xzf "${standalone[0]}" -C release --strip-components 1
+          elif [[ ${#standalone[@]} -eq 0 && -f package/package.tar.gz ]]; then
+            tar -xzf package/package.tar.gz
+          else
+            echo "::error::Expected one linux-amd64 tarball or package.tar.gz, got: $(ls package)"
+            exit 1
           fi
           test -f release/lib/vscode/product.json
 
