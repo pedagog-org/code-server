@@ -22,8 +22,10 @@ clipboard.diff
 display-language.diff
 trusted-domains.diff
 signature-verification.diff
-copilot.diff
+app-name.diff
+remote-storage.diff
+remote-secret-storage.diff
+disable-file-cache.diff
+csp-hashes.diff
 server-policy.diff
 hide-ai-command.diff
-app-name.diff
-csp-hashes.diff

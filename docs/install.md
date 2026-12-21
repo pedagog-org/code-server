@@ -1,3 +1,7 @@
+---
+description: "Easily install code-server on any platform with our straightforward instructions, offering multiple methods for different OS and distributions."
+---
+
 <!-- prettier-ignore-start -->
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
@@ -17,7 +21,6 @@
 - [Windows](#windows)
 - [Raspberry Pi](#raspberry-pi)
 - [Termux](#termux)
-- [Cloud providers](#cloud-providers)
 - [Uninstall](#uninstall)
   - [install.sh](#installsh-1)
   - [Homebrew](#homebrew)
@@ -305,14 +308,8 @@ If you see an error related to `node-gyp` during installation, See [#5174](https
 
 ## Termux
 
-Please see code-server's [Termux docs](./termux.md#installation) for more
+Please see code-server's [Termux docs](./termux.md#install) for more
 information.
-
-## Cloud providers
-
-We maintain [one-click apps and install scripts for cloud
-providers](https://github.com/coder/deploy-code-server) such as DigitalOcean,
-Railway, Heroku, and Azure.
 
 ## Uninstall
 

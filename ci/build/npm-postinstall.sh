@@ -18,7 +18,7 @@ symlink() {
   dest="$2"
   rm -rf "$dest"
   case $OS in
-    windows) mklink /J "$dest" "$source" ;;
+    windows) cmd //c mklink //J "$dest" "$source" ;;
     *) ln -s "$source" "$dest" ;;
   esac
 }
@@ -65,10 +65,10 @@ main() {
     echo "USE AT YOUR OWN RISK!"
   fi
 
-  if [ "$major_node_version" -ne "${FORCE_NODE_VERSION:-22}" ]; then
-    echo "ERROR: code-server currently requires node v22."
-    if [ -n "$FORCE_NODE_VERSION" ]; then
-      echo "However, you have overrided the version check to use v$FORCE_NODE_VERSION."
+  if [ "$major_node_version" -ne "${FORCE_NODE_VERSION:-24}" ]; then
+    echo "ERROR: code-server currently requires node v24."
+    if [ -n "${FORCE_NODE_VERSION:-}" ]; then
+      echo "However, you have overridden the version check to use v$FORCE_NODE_VERSION."
     fi
     echo "We have detected that you are on node v$major_node_version"
     echo "You can override this version check by setting \$FORCE_NODE_VERSION,"
@@ -76,20 +76,6 @@ main() {
     exit 1
   fi
 
-  # Under npm, if we are running as root, we need --unsafe-perm otherwise
-  # post-install scripts will not have sufficient permissions to do their thing.
-  if is_root; then
-    case "${npm_config_user_agent-}" in npm*)
-      if [ "${npm_config_unsafe_perm-}" != "true" ]; then
-        echo "Please pass --unsafe-perm to npm to install code-server"
-        echo "Otherwise post-install scripts will not have permissions to run"
-        echo "See https://docs.npmjs.com/misc/config#unsafe-perm"
-        echo "See https://stackoverflow.com/questions/49084929/npm-sudo-global-installation-unsafe-perm"
-        exit 1
-      fi
-      ;;
-    esac
-  fi
 
   if ! vscode_install; then
     echo "You may not have the required dependencies to build the native modules."
@@ -98,29 +84,29 @@ main() {
   fi
 
   if [ -n "${FORCE_NODE_VERSION:-}" ]; then
-    echo "WARNING: The required Node.js version was overriden to v$FORCE_NODE_VERSION"
+    echo "WARNING: The required Node.js version was overridden to v$FORCE_NODE_VERSION"
     echo "This could lead to broken functionality, and is unsupported."
     echo "USE AT YOUR OWN RISK!"
   fi
 }
 
-install_with_yarn_or_npm() {
+install_with_package_manager() {
   echo "User agent: ${npm_config_user_agent-none}"
-  # For development we enforce npm, but for installing the package as an
+  # For development we enforce pnpm, but for installing the package as an
   # end-user we want to keep using whatever package manager is in use.
   case "${npm_config_user_agent-}" in
     npm*)
-      if ! npm install --unsafe-perm --omit=dev; then
+      if ! npm install --omit=dev; then
         return 1
       fi
       ;;
     yarn*)
-      if ! yarn --production --frozen-lockfile --no-default-rc; then
+      if ! yarn --production --no-default-rc; then
         return 1
       fi
       ;;
     *)
-      echo "Could not determine which package manager is being used to install code-server"
+      echo "Unsupported package manager is being used to install code-server"
       exit 1
       ;;
   esac
@@ -130,7 +116,7 @@ install_with_yarn_or_npm() {
 vscode_install() {
   echo 'Installing Code dependencies...'
   cd lib/vscode
-  if ! install_with_yarn_or_npm; then
+  if ! install_with_package_manager; then
     return 1
   fi
 
@@ -138,7 +124,7 @@ vscode_install() {
   symlink_bin_script helpers browser browser .sh
 
   cd extensions
-  if ! install_with_yarn_or_npm; then
+  if ! install_with_package_manager; then
     return 1
   fi
 

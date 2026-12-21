@@ -22,6 +22,340 @@ Code v99.99.999
 
 ## Unreleased
 
+Code v1.151.0
+
+### Fixed
+
+- A malformed session cookie that looks like a password hash no longer makes
+  every request fail with a 500. It is now treated as an invalid cookie.
+
+### Changed
+
+- Update to Code 1.151.0
+- Cookies will now set `Secure` if the `Forwarded` or `X-Forwarded-Proto`
+  headers indicate `https`, and will not be set when those headers indicate
+  `http`. If those headers are missing or malformed, then `Secure` is set only
+  when code-server itself is handling https (essentially, when using
+  `--cert`). If you find code-server is or is not setting `Secure` as expected
+  with your reverse proxy, check your forwarding headers.
+- When checking argon2 hashes in the login cookie against the plain text
+  password, if the hash has different parameters than expected, the hash is
+  rejected. This is only the case when using a plain text password; hashed
+  passwords are not affected.
+
+## [4.150.0](https://github.com/coder/code-server/releases/tag/v4.150.0) - 2026-12-10
+
+Code v1.150.0
+
+### Changed
+
+- Update to Code 1.150.0
+
+## [4.149.1](https://github.com/coder/code-server/releases/tag/v4.149.1) - 2026-12-09
+
+Code v1.149.1
+
+### Changed
+
+- Update to Code 1.149.1
+
+### Added
+
+- New flag `--app-icon` that sets the favicon and PWA icon from a PNG or SVG
+  file, so an instance renamed with `--app-name` can show a matching icon.
+
+### Fixed
+
+- When the inner code-server process is killed by signal, exit with 128+signal
+  instead of zero.
+- Previously, when using `--proxy-domain`, code-server could mistakenly think a
+  domain like `vscode.example.com` was a sub-domain of a proxy domain like
+  `{{port}}.code.example.com`, causing it to send a cookie set to
+  `code.example.com` which the browser rejects on `vscode.example.com`. The
+  sub-domain matching has been fixed and now code-server will correctly set the
+  domain in this scenario to `vscode.example.com`.
+- The install script did not correctly detect if the npm prefix was writable and
+  was always escalating to sudo. It now only does this if the npm prefix is
+  actually unwritable.
+
+## [4.149.0](https://github.com/coder/code-server/releases/tag/v4.149.0) - 2026-12-06
+
+Code v1.149.0
+
+### Added
+
+- New flag `--cookie-max-age-seconds` that allows persisting the cookie beyond a
+  single session.
+
+### Changed
+
+- Update to Code 1.149.0
+- Paths proxied through the path proxy (`/proxy/{port number}/{path}`) will now
+  be normalized before being proxied to the application on that port.
+- When opening a file from an external command line, code-server looks for an
+  existing window that has a folder open which contains that file and opens it
+  there. If no windows contain the file it would error. Now, before erroring
+  code-server will first check if there is a window open that has no folder
+  open, and use that window as a fallback to open the file.
+
+### Fixed
+
+- Fix a race when opening a remote workspace for the first time that caused the
+  file explorer to be empty.
+- Quoted hosts in the `Forwarded` header will now work.
+- Fix a race that could cause code-server to think it was inactive despite
+  having web sockets actively connected. This affected both the sentinel file
+  and the idle timeout.
+
+## [4.146.0](https://github.com/coder/code-server/releases/tag/v4.146.0) - 2026-11-20
+
+Code v1.146.0
+
+### Changed
+
+- Update to Code 1.146.0
+- For anyone building code-server, note that we switched to pnpm to match
+  upstream VS Code. npm is no longer supported for building from source.
+- The NPM package no longer ships with shrinkwraps, since shrinkwrap support is
+  removed in npm v12 and the pnpm switch makes generating the shrinkwraps
+  difficult. Although the shrinkwrap removal makes it easier for end users to
+  get updated dependencies, it also may not result in the same dependency tree
+  that was tested at release and can lead to unexpected behavior. To avoid this,
+  you can download the prebuilt source `package.tar.gz` from a GitHub release
+  and run `pnpm install` in the unpacked root directory to build and install the
+  dependencies, or build entirely from source.
+
+### Added
+
+- New flag `--wait` that waits for the opened files to be closed before
+  returning, so `code-server --wait` can be used as `EDITOR` or `GIT_EDITOR`.
+  Before, code-server's own script failed with `Unknown option --wait`, so this
+  only worked when the integrated terminal found the `remote-cli` script first.
+- New flag `--cookie-max-age-seconds <seconds>` that keeps the login cookie for the given
+  time so you stay logged in after closing the browser. Without it the cookie
+  is still a session cookie.
+
+### Fixed
+
+- Requests against the built-in proxy will now be rewritten correctly against
+  the base URL on Windows. Previously it was trying to split the request on
+  backslashes instead of forward slashes.
+
+## [4.145.2](https://github.com/coder/code-server/releases/tag/v4.145.2) - 2026-11-07
+
+Code v1.145.2
+
+### Changed
+
+- Update to Code 1.145.2
+
+## [4.145.0](https://github.com/coder/code-server/releases/tag/v4.145.0) - 2026-11-04
+
+Code v1.145.0
+
+### Security
+
+- Strip code-server's cookie from web socket requests going over the built-in
+  proxy. We were already doing this for regular proxied HTTP requests, but not
+  for proxied web sockets.
+- Add HttpOnly to cookies to prevent them from being accessed by JavaScript
+  proxied over the built-in proxy.
+
+### Changed
+
+- Update to Code 1.145.0
+
+### Added
+
+- Vietnamese locale.
+- New flag `--disable-file-cache` that keeps workspace files out of the browser
+  cache. It stops the webview service worker from storing them in Cache Storage
+  and serves them from `/vscode-remote-resource` with `Cache-Control: no-store`.
+  Extension files will still be cached.
+
+## [4.144.0](https://github.com/coder/code-server/releases/tag/v4.144.0) - 2026-10-29
+
+Code v1.144.0
+
+### Changed
+
+- Update to Code 1.144.0
+
+### Fixed
+
+- `--socket-fd` now works: the inherited socket is passed on to the process
+  that listens, and the address is logged as `fd:<n>`. Previously code-server
+  failed with `listen EEXIST` or `Server has no address`.
+- The cookie domain was not being set against the shared root host of proxy
+  domains when proxy domains contained template variables like `{{port}}`,
+  resulting in having to sign in multiple times per domain instead of only once
+  as originally intended.
+- When doing the web socket origin check, if the host does not already contain a
+  port, fall back to `X-Forwarded-Port`.
+- Fix default ports not matching in the web socket origin check (for example
+  `https://coder.com` will now match `https://coder.com:443`).
+
+## [4.143.1](https://github.com/coder/code-server/releases/tag/v4.143.1) - 2026-10-23
+
+Code v1.143.1
+
+### Changed
+
+- Update to Code 1.143.1
+
+## [4.141.1](https://github.com/coder/code-server/releases/tag/v4.141.1) - 2026-10-23
+
+### Security
+
+- Update bundled Node.js to 24.22.1 to fix a remote code execution bug in the
+  Brotli decoder (CVE-2026-111497).
+- Reject compressed request bodies (`Content-Encoding: br`, `gzip`, or
+  `deflate`) instead of decompressing them.
+
+### Fixed
+
+- Boolean flags in the `--flag=false` form and in the config file now respect
+  being set to false.
+
+### Added
+
+- Turkish locale.
+
+### Changed
+
+- Expand values from path options in the config file that start with a tilde.
+
+## [4.141.0](https://github.com/coder/code-server/releases/tag/v4.141.0) - 2026-10-08
+
+Code v1.141.0
+
+### Added
+
+- A new `--enable-remote-storage` flag can be used to make code-server persist
+  workbench storage on the remote server instead of browser storage. Use this if
+  you want to share storage between multiple devices.
+
+### Fixed
+
+- The Typescript extension was trying to load as a browser extension even though
+  we build the remote server version, causing it to fail to activate.
+
+### Changed
+
+- Update to Code 1.141.0
+
+## [4.140.0](https://github.com/coder/code-server/releases/tag/v4.140.0) - 2026-10-02
+
+Code v1.140.0
+
+### Changed
+
+- Update to Code 1.140.0
+
+## [4.139.1](https://github.com/coder/code-server/releases/tag/v4.139.1) - 2026-09-26
+
+Code v1.139.1
+
+### Changed
+
+- Update to Code 1.139.1
+
+### Fixed
+
+- `--idle-timeout-seconds` was only validated when passed as
+  `--idle-timeout-seconds=<value>`; values of 60 or less passed as
+  `--idle-timeout-seconds <value>` were silently accepted.
+
+## [4.138.0](https://github.com/coder/code-server/releases/tag/v4.138.0) - 2026-09-19
+
+Code v1.138.0
+
+### Changed
+
+- Update to Code 1.138.0
+
+### Fixed
+
+- Preserve the original path, query parameters, and fragment when rewriting
+  localhost URLs through the port proxy. If `VSCODE_PROXY_URI` has any query
+  parameters or fragments, those will be lost.
+
+## [4.137.0](https://github.com/coder/code-server/releases/tag/v4.137.0) - 2026-09-11
+
+Code v1.137.0
+
+### Changed
+
+- Update to Code 1.137.0
+
+## [4.136.2](https://github.com/coder/code-server/releases/tag/v4.136.2) - 2026-09-08
+
+Code v1.136.1
+
+### Changed
+
+- Update to Code 1.136.1
+
+### Fixed
+
+- 4.136.2 replaces a removed 4.136.1 release that had the data path incorrectly
+  being set to `~/.vscode-server-oss/data`.
+
+## [4.135.0](https://github.com/coder/code-server/releases/tag/v4.135.0) - 2026-08-27
+
+Code v1.135.0
+
+### Changed
+
+- Update to Code 1.135.0
+
+## [4.134.0](https://github.com/coder/code-server/releases/tag/v4.134.0) - 2026-08-24
+
+Code v1.134.0
+
+### Added
+
+- New `--socket-fd` flag that can be used to listen on a file descriptor. In
+  particular, this allows using code-server with systemd's socket activation.
+- New `--vscode-option` repeatable flag that can be used to pass through options
+  to VS Code. It requires `flag=value` or simply `flag` for booleans. For
+  example: `--vscode-option enable-sandbox --vscode-option agents=true`. The
+  `VSCODE_OPTIONS` environment variable may also be used. For example:
+  `VSCODE_OPTIONS="enable-sandbox agents=true"`. Note that code-server simply
+  splits this variable on spaces and is not aware of quoting.
+
+### Changed
+
+- Update to Code 1.134.0
+- Remove `--unsafe-perm` from installation scripts. This flag results in an
+  error when used with npm since v12 and has been a no-op since v7. If you are
+  installing with a version of npm older than v7 as root, installation may not
+  work correctly.
+
+## [4.133.0](https://github.com/coder/code-server/releases/tag/v4.133.0) - 2026-08-17
+
+Code v1.133.0
+
+### Changed
+
+- Update to Code 1.133.0
+
+## [4.132.0](https://github.com/coder/code-server/releases/tag/v4.132.0) - 2026-08-10
+
+Code v1.132.0
+
+### Changed
+
+- Update to Code 1.132.0
+
+### Fixed
+
+- When proxying, cookies were being decoded and re-encoded, which could cause
+  issues for applications that encode differently. Cookies are now passed
+  through unchanged (aside from stripping out code-server's session token).
+
+## [4.131.0](https://github.com/coder/code-server/releases/tag/v4.131.0) - 2026-07-30
+
 Code v1.131.0
 
 ### Changed
