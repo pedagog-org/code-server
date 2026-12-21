@@ -6,7 +6,7 @@ function unapply_patches() {
   local -i exit_code=0
   quiet quilt pop -af 2>&1 || exit_code=$?
   case $exit_code in
-    # Sucessfully unapplied.
+    # Successfully unapplied.
     0) ;;
     # No more patches to unapply.
     2) ;;
@@ -19,7 +19,7 @@ function apply_patches() {
   local -i exit_code=0
   quiet quilt push -a 2>&1 || exit_code=$?
   case $exit_code in
-    # Sucessfully applied.
+    # Successfully applied.
     0) ;;
     # No more patches to apply.
     2) ;;
@@ -56,12 +56,25 @@ function update_node() {
   local node_version
   node_version=$(cat .node-version)
   local target_node_version
-  target_node_version=$(grep target lib/vscode/remote/.npmrc | awk -F= '{print $2}' | tr -d '"')
+  target_node_version=$(jq --raw-output .nativeBuild.target lib/vscode/remote/package.json)
   if [[ $node_version == "$target_node_version" ]] ; then
     echo "Already set to $target_node_version"
   else
     echo "Updating from $node_version to $target_node_version..."
     echo "$target_node_version" > .node-version
+  fi
+}
+
+function update_package_manager() {
+  local manager_version
+  manager_version=$(jq --raw-output .packageManager package.json)
+  local target_manager_version
+  target_manager_version=$(jq --raw-output .packageManager lib/vscode/remote/package.json)
+  if [[ $manager_version == "$target_manager_version" ]] ; then
+    echo "Already set to $target_manager_version"
+  else
+    echo "Updating from $manager_version to $target_manager_version..."
+    sed -i.bak "s#$manager_version#$target_manager_version#" package.json
   fi
 }
 
@@ -101,6 +114,14 @@ function update_csp() {
     echo "Calculated hash as $hash"
     # Use octothorpe as a delimiter since the hash may contain a slash.
     sed -i.bak "s#'sha256-[^']\+'#'sha256-$hash'#" "$file"
+    # For the web worker extension host iframe, there is a matching sha in the
+    # web server.
+    if [[ $file == */webWorkerExtensionHostIframe.html ]] ; then
+      quilt add ./lib/vscode/src/vs/server/node/webClientServer.ts
+      sed -i.bak \
+          "s#webWorkerExtensionHostIframeScriptSHA = 'sha256-[^']\+'#webWorkerExtensionHostIframeScriptSHA = 'sha256-$hash'#" \
+          ./lib/vscode/src/vs/server/node/webClientServer.ts
+    fi
   done
 
   quilt refresh
@@ -128,7 +149,7 @@ function main() {
   steps+=("Revert CSP hashes" "delete_csp")
 
   # If version is not set, assume we are already at the target version and the
-  # user is just trying to resolve conflics.
+  # user is just trying to resolve conflicts.
   local target_vscode_version
   if [[ ${VERSION-} ]] ; then
     # Removing patches only needs to be done locally; in CI we start from a
@@ -148,6 +169,7 @@ function main() {
 
   steps+=(
     "Update Node version" "update_node"
+    "Update package manager version" "update_package_manager"
     "Regenerate CSP hashes" "update_csp"
     "Add changelog note" "add_changelog"
   )

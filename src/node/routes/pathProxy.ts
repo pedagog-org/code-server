@@ -1,5 +1,4 @@
 import { Request, Response } from "express"
-import * as path from "path"
 import { HttpCode, HttpError } from "../../common/http"
 import { ensureProxyEnabled, authenticated, ensureAuthenticated, ensureOrigin, redirect, self } from "../http"
 import { proxy as _proxy } from "../proxy"
@@ -18,7 +17,19 @@ const getProxyTarget = (
   if (isNaN(port)) {
     throw new HttpError("Invalid port", HttpCode.BadRequest)
   }
-  return `http://0.0.0.0:${port}${opts?.proxyBasePath || ""}/${req.originalUrl.slice(base.length)}`
+  const basePath = (opts?.proxyBasePath || "").replace(/\/+$/, "")
+  // Parsing resolves dot segments (including encoded ones like %2e%2e) so the
+  // upstream receives a normalized path. The query string is left untouched.
+  const target = URL.parse(`http://0.0.0.0:${port}${basePath}/${req.originalUrl.slice(base.length)}`)
+  if (!target) {
+    throw new HttpError("Invalid path", HttpCode.BadRequest)
+  }
+  // Resolving dot segments can still climb out of the configured base path, so
+  // make sure the result stays inside it.
+  if (basePath && target.pathname !== basePath && !target.pathname.startsWith(`${basePath}/`)) {
+    throw new HttpError("Invalid path", HttpCode.BadRequest)
+  }
+  return target.toString()
 }
 
 export async function proxy(
@@ -46,7 +57,7 @@ export async function proxy(
 
   // The base is used for rewriting (redirects, target).
   if (!opts?.passthroughPath) {
-    ;(req as any).base = req.path.split(path.sep).slice(0, 3).join(path.sep)
+    ;(req as any).base = req.path.split("/").slice(0, 3).join("/")
   }
 
   _proxy.web(req, res, {
@@ -68,7 +79,7 @@ export async function wsProxy(
 
   // The base is used for rewriting (redirects, target).
   if (!opts?.passthroughPath) {
-    ;(req as any).base = req.path.split(path.sep).slice(0, 3).join(path.sep)
+    ;(req as any).base = req.path.split("/").slice(0, 3).join("/")
   }
 
   _proxy.ws(req, req.ws, req.head, {

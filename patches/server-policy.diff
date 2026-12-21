@@ -2,7 +2,7 @@ Index: code-server/lib/vscode/src/vs/server/node/serverServices.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/server/node/serverServices.ts
 +++ code-server/lib/vscode/src/vs/server/node/serverServices.ts
-@@ -67,7 +67,9 @@ import { ExtensionsScannerService } from
+@@ -70,7 +70,9 @@ import { ExtensionsScannerService } from './extensionsScannerService.js';
  import { IExtensionsProfileScannerService } from '../../platform/extensionManagement/common/extensionsProfileScannerService.js';
  import { IUserDataProfilesService } from '../../platform/userDataProfile/common/userDataProfile.js';
  import { TelemetryClient } from './telemetryClient.js';
@@ -13,7 +13,7 @@ Index: code-server/lib/vscode/src/vs/server/node/serverServices.ts
  import { OneDataSystemAppender } from '../../platform/telemetry/node/1dsAppender.js';
  import { LoggerService } from '../../platform/log/node/loggerService.js';
  import { ServerUserDataProfilesService } from '../../platform/userDataProfile/node/userDataProfile.js';
-@@ -151,7 +153,7 @@ export async function setupServerService
+@@ -163,7 +165,7 @@ export async function setupServerServices(connectionToken: ServerConnectionToken
  	services.set(IUriIdentityService, uriIdentityService);
  
  	// Configuration
@@ -26,15 +26,15 @@ Index: code-server/lib/vscode/src/vs/server/node/webClientServer.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/server/node/webClientServer.ts
 +++ code-server/lib/vscode/src/vs/server/node/webClientServer.ts
-@@ -29,6 +29,7 @@ import { getLocaleFromConfig, getBrowser
- import { CharCode } from '../../base/common/charCode.js';
+@@ -29,6 +29,7 @@ import { CharCode } from '../../base/common/charCode.js';
  import { IExtensionManifest } from '../../platform/extensions/common/extensions.js';
  import { ICSSDevelopmentService } from '../../platform/cssDev/node/cssDevService.js';
+ import { htmlAttributeEncodeValue } from '../../base/common/strings.js';
 +import { LINUX_SYSTEM_POLICY_FILE_PATH } from '../../base/common/policy.js';
  
  const textMimeType: { [ext: string]: string | undefined } = {
  	'.html': 'text/html',
-@@ -390,6 +391,12 @@ export class WebClientServer {
+@@ -458,6 +459,12 @@ export class WebClientServer {
  			} catch (err) {/* Ignore Error */ }
  		}
  
@@ -47,12 +47,12 @@ Index: code-server/lib/vscode/src/vs/server/node/webClientServer.ts
  		const workbenchWebConfiguration = {
  			remoteAuthority,
  			serverBasePath: basePath,
-@@ -405,7 +412,8 @@ export class WebClientServer {
- 			folderUri: resolveWorkspaceURI(this._environmentService.args['default-folder']),
+@@ -476,7 +483,8 @@ export class WebClientServer {
  			workspaceUri: resolveWorkspaceURI(this._environmentService.args['default-workspace']),
  			productConfiguration,
--			callbackRoute: callbackRoute
-+			callbackRoute: callbackRoute,
+ 			callbackRoute: callbackRoute,
+-			remoteStorageEnabled: this._environmentService.args['enable-remote-storage'] ? true : undefined
++			remoteStorageEnabled: this._environmentService.args['enable-remote-storage'] ? true : undefined,
 +			...(serverPolicies ? { policies: serverPolicies } : {})
  		};
  
@@ -61,23 +61,23 @@ Index: code-server/lib/vscode/src/vs/workbench/browser/web.api.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/browser/web.api.ts
 +++ code-server/lib/vscode/src/vs/workbench/browser/web.api.ts
-@@ -373,6 +373,11 @@ export interface IWorkbenchConstructionO
+@@ -384,6 +384,11 @@ export interface IWorkbenchConstructionOptions {
+ 	 */
  	readonly productConfiguration?: Partial<IProductConfiguration>;
  
- 	/**
++	/**
 +	 * Server-provided policy values read from /etc/vscode/policy.json at startup.
 +	 */
 +	readonly policies?: Record<string, string | boolean | number>;
 +
-+	/**
+ 	/**
  	 * Optional override for properties of the window indicator in the status bar.
  	 */
- 	readonly windowIndicator?: IWindowIndicator;
 Index: code-server/lib/vscode/src/vs/workbench/browser/web.main.ts
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/browser/web.main.ts
 +++ code-server/lib/vscode/src/vs/workbench/browser/web.main.ts
-@@ -69,7 +69,9 @@ import { IProgressService } from '../../
+@@ -73,7 +73,9 @@ import { IProgressService } from '../../platform/progress/common/progress.js';
  import { DelayedLogChannel } from '../services/output/common/delayedLogChannel.js';
  import { dirname, joinPath } from '../../base/common/resources.js';
  import { IUserDataProfile, IUserDataProfilesService } from '../../platform/userDataProfile/common/userDataProfile.js';
@@ -85,10 +85,10 @@ Index: code-server/lib/vscode/src/vs/workbench/browser/web.main.ts
 +import { AbstractPolicyService, IPolicyService, PolicyDefinition, PolicyValue } from '../../platform/policy/common/policy.js';
 +import { IStringDictionary } from '../../base/common/collections.js';
 +import { MultiplexPolicyService } from '../../platform/policy/common/multiplexPolicyService.js';
+ import { IFileManagedSettingsService, IManagedSettingsService, INativeManagedSettingsService, NullFileManagedSettingsService, NullNativeManagedSettingsService } from '../../platform/policy/common/copilotManagedSettings.js';
  import { IRemoteExplorerService } from '../services/remote/common/remoteExplorerService.js';
  import { DisposableTunnel, TunnelProtocol } from '../../platform/tunnel/common/tunnel.js';
- import { ILabelService } from '../../platform/label/common/label.js';
-@@ -100,6 +102,19 @@ import { IDefaultAccountService } from '
+@@ -105,6 +107,19 @@ import { IDefaultAccountService } from '../../platform/defaultAccount/common/def
  import { DefaultAccountService } from '../services/accounts/browser/defaultAccount.js';
  import { AccountPolicyService, IAccountPolicyGateService } from '../services/policies/common/accountPolicyService.js';
  
@@ -108,18 +108,22 @@ Index: code-server/lib/vscode/src/vs/workbench/browser/web.main.ts
  export interface IBrowserMainWorkbench {
  	startup(): IInstantiationService;
  	readonly onWillShutdown: Event<WillShutdownEvent>;
-@@ -371,9 +386,12 @@ export class BrowserMain extends Disposa
- 		serviceCollection.set(IDefaultAccountService, defaultAccountService);
- 
- 		// Policies
+@@ -385,10 +400,15 @@ export class BrowserMain extends Disposable {
+ 		const fileManagedSettings = new NullFileManagedSettingsService();
+ 		serviceCollection.set(INativeManagedSettingsService, nativeManagedSettings);
+ 		serviceCollection.set(IFileManagedSettingsService, fileManagedSettings);
 -		const policyService = new AccountPolicyService(logService, defaultAccountService);
-+		const accountPolicyService = this._register(new AccountPolicyService(logService, defaultAccountService));
-+		const policyService: IPolicyService = this.configuration.policies
-+			? this._register(new MultiplexPolicyService([new ServerFilePolicyService(this.configuration.policies as IStringDictionary<PolicyValue>), accountPolicyService], logService))
++		// As desktop.main.ts does with the machine policy: policy.json is the device policy, read by the account policy and multiplexed with it.
++		const serverPolicyService = this.configuration.policies ? this._register(new ServerFilePolicyService(this.configuration.policies as IStringDictionary<PolicyValue>)) : undefined;
++		const accountPolicyService = this._register(new AccountPolicyService(logService, defaultAccountService, serverPolicyService, nativeManagedSettings, fileManagedSettings));
++		const policyService: IPolicyService = serverPolicyService
++			? this._register(new MultiplexPolicyService([serverPolicyService, accountPolicyService], logService))
 +			: accountPolicyService;
  		serviceCollection.set(IPolicyService, policyService);
 -		serviceCollection.set(IAccountPolicyGateService, policyService);
+-		serviceCollection.set(IManagedSettingsService, policyService);
 +		serviceCollection.set(IAccountPolicyGateService, accountPolicyService);
++		serviceCollection.set(IManagedSettingsService, accountPolicyService);
  
  		const configurationService = await this.createWorkspaceAndDependentServices(serviceCollection, workspace, environmentService, userDataProfileService, userDataProfilesService, fileService, remoteAgentService, uriIdentityService, policyService, logService, loggerService, remoteAuthorityResolverService, productService);
  
@@ -127,7 +131,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
 +++ code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.contribution.ts
-@@ -1780,6 +1780,17 @@ configurationRegistry.registerConfigurat
+@@ -2523,6 +2523,17 @@ configurationRegistry.registerConfiguration({
  			description: nls.localize('chat.disableAIFeatures', "Disable and hide built-in AI features provided by GitHub Copilot, including chat and inline suggestions."),
  			default: false,
  			scope: ConfigurationScope.WINDOW,
@@ -143,5 +147,5 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chat.shared.
 +				},
 +			},
  		},
- 		[ChatConfiguration.TitleBarSignInEnabled]: {
+ 		[ChatConfiguration.CopilotCliCommandEnabled]: {
  			type: 'boolean',

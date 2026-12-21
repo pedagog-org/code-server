@@ -6,7 +6,7 @@ replicaCount: 1
 
 image:
   repository: codercom/code-server
-  tag: '4.130.0'
+  tag: '4.150.0'
   pullPolicy: Always
 
 # Specifies one or more secrets to be used when pulling images from a
@@ -34,6 +34,10 @@ serviceAccount:
 # Specifies annotations for deployment
 annotations: {}
 
+# code-server.labels -- The Deployment labels. See:
+# https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/
+labels: {}
+
 podAnnotations: {}
 
 podSecurityContext: {}
@@ -44,6 +48,8 @@ priorityClassName: ""
 service:
   type: ClusterIP
   port: 8080
+  loadBalancerClass: null
+  annotations: {}
 
 ingress:
   enabled: false
@@ -139,6 +145,9 @@ persistence:
   annotations: {}
   # existingClaim: ""
   # hostPath: /data
+  # nfs: 
+  #   server:
+  #   path:
 
 lifecycle:
   enabled: false
@@ -229,4 +238,4 @@ extraConfigmapMounts: []
 extraPorts: []
   # - name: minecraft
   #   port: 25565
-  #   protocol: tcp
+  #   protocol: TCP

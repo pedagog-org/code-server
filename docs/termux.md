@@ -44,7 +44,7 @@ pkg update
 pkg upgrade -y
 ```
 
-4. Now let's install requirement dependancy.
+4. Now let's install requirement dependency.
 
 ```sh
 pkg install -y \
@@ -57,7 +57,7 @@ npm config set python python3
 node -v
 ```
 
-you will get Node version `v22`
+you will get Node version `v24`
 
 5. Now install code-server following our guide on [installing with npm](./npm.md)
 
@@ -143,7 +143,7 @@ To create a new user follow these simple steps -
 4. Now edit the `/etc/passwd` file with your command line editor of choice and at the end of the line that specifies your user change `/bin/sh` to `/bin/bash`.
 5. Now switch users by running `su - <username>`
 
-- Remember the `-` betweeen `su` and username is required to execute `/etc/profile`,\
+- Remember the `-` between `su` and username is required to execute `/etc/profile`,\
   since `/etc/profile` may have some necessary things to be executed you should always add a `-`.
 
 ### Install Go

@@ -3,7 +3,9 @@ import i18next, { init } from "i18next"
 import * as en from "./locales/en.json"
 import * as ja from "./locales/ja.json"
 import * as th from "./locales/th.json"
+import * as tr from "./locales/tr.json"
 import * as ur from "./locales/ur.json"
+import * as vi from "./locales/vi.json"
 import * as zhCn from "./locales/zh-cn.json"
 
 const defaultResources = {
@@ -16,11 +18,17 @@ const defaultResources = {
   th: {
     translation: th,
   },
+  tr: {
+    translation: tr,
+  },
   ja: {
     translation: ja,
   },
   ur: {
     translation: ur,
+  },
+  vi: {
+    translation: vi,
   },
 }
 

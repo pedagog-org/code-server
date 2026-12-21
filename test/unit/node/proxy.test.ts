@@ -64,6 +64,24 @@ describe("proxy", () => {
     expect(json).toBe("asher is the best")
   })
 
+  it("should rewrite the base path when the path separator is a backslash", async () => {
+    const nodePath = jest.requireActual("path")
+    const sep = nodePath.sep
+    nodePath.sep = "\\"
+    try {
+      e.get("/wsup", (req, res) => {
+        res.json("asher is the best")
+      })
+      codeServer = await integration.setup(["--auth=none"], "")
+      const resp = await codeServer.fetch(proxyPath)
+      expect(resp.status).toBe(200)
+      const json = await resp.json()
+      expect(json).toBe("asher is the best")
+    } finally {
+      nodePath.sep = sep
+    }
+  })
+
   it("should not rewrite the base path", async () => {
     e.get(absProxyPath, (req, res) => {
       res.json("joe is the best")
@@ -255,6 +273,49 @@ describe("proxy", () => {
     }
   })
 
+  it("should normalize the proxied path", async () => {
+    const spy = jest.fn()
+    e.get(/.*/, (req, res) => {
+      spy(req.originalUrl)
+      res.end()
+    })
+    codeServer = await integration.setup(["--auth=none"], "")
+    for (const test of [
+      { path: `${proxyPath}/foo`, expected: "/wsup/foo" },
+      { path: `${proxyPath}/a/../b`, expected: "/wsup/b" },
+      { path: `${proxyPath}/../../x`, expected: "/x" },
+      { path: `${proxyPath}/%2e%2e/%2E%2e/x`, expected: "/x" },
+      { path: `${proxyPath}/.%2e/x`, expected: "/x" },
+      { path: `${proxyPath}/a/b/../../../../x`, expected: "/x" },
+      { path: `${proxyPath}/../x?q=../y&z=%2e%2e`, expected: "/x?q=../y&z=%2e%2e" },
+      { path: `${proxyPath}/a%20b/%E3%81%BB`, expected: "/wsup/a%20b/%E3%81%BB" },
+      { path: `${proxyPath}/..%2f..%2fx`, expected: "/wsup/..%2f..%2fx" },
+    ]) {
+      spy.mockClear()
+      expect(await codeServer.rawGet(test.path)).toBe(200)
+      expect(spy).toHaveBeenCalledTimes(1)
+      expect(spy).toHaveBeenCalledWith(test.expected)
+    }
+  })
+
+  it("should not allow escaping the absproxy base path", async () => {
+    const spy = jest.fn()
+    e.get(/.*/, (req, res) => {
+      spy(req.originalUrl)
+      res.end()
+    })
+    codeServer = await integration.setup(["--auth=none", "--abs-proxy-base-path=/codeserver/app1"], "")
+
+    expect(await codeServer.rawGet(`${absProxyPath}/a/../b`)).toBe(200)
+    expect(spy).toHaveBeenCalledWith(`/codeserver/app1${absProxyPath}/b`)
+
+    for (const path of [`${absProxyPath}/${"../".repeat(8)}x`, `${absProxyPath}/${"%2e%2e/".repeat(8)}x`]) {
+      spy.mockClear()
+      expect(await codeServer.rawGet(path)).toBe(400)
+      expect(spy).not.toHaveBeenCalled()
+    }
+  })
+
   it("should allow specifying an absproxy path", async () => {
     const prefixedPath = `/codeserver/app1${absProxyPath}`
     e.get(prefixedPath, (req, res) => {
@@ -298,25 +359,60 @@ describe("proxy", () => {
     process.env.HASHED_PASSWORD = token
     codeServer = await integration.setup(["--auth=password"])
 
-    // Set up a listener that just prints the cookies it got.
     e.get("/wsup/cookies", (req, res) => {
       res.writeHead(HttpCode.Ok, { "Content-Type": "text/plain" })
       res.end(req.headers.cookie)
     })
 
-    // Send the token along with other cookies which should be preserved.
-    // Encode one to make sure they are being re-encoded properly.
-    const value = "hello=there"
-    const encodedValue = encodeURIComponent(value)
-    const resp = await codeServer.fetch(proxyPath + "/cookies", {
-      headers: {
-        cookie: `cookie1=${encodedValue}; code-server-session=${token}; cookie2=hello;`,
-      },
+    wsRouter.ws("/wsup/cookies", async (req) => {
+      wss.handleUpgrade(req, req.ws, req.head, (ws) => {
+        ws.on("message", () => ws.send(req.headers.cookie || ""))
+        req.ws.resume()
+      })
     })
 
-    // The proxied listener should not have printed the code-server token.
+    const cookies = [
+      "cookie2=hello",
+      // Cookies should pass through unchanged, neither encoded nor decoded.
+      `cookie1=${encodeURIComponent("hello=there")}`,
+      "cookie3=foo|bar",
+      `cookie4=${encodeURIComponent("foo|bar")}`,
+      `cookie5=${encodeURIComponent("bar;baz")}`,
+    ]
+
+    // Test each slot to ensure the token is found anywhere.
+    for (let i = 0; i <= cookies.length; ++i) {
+      const left = cookies.slice(0, i)
+      const right = cookies.slice(i)
+      const expected = cookies.join("; ")
+      const headers = {
+        cookie: [...left, `code-server-session=${token}`, ...right].join("; "),
+      }
+      // Regular HTTP request.
+      const resp = await codeServer.fetch(proxyPath + "/cookies", { headers })
+      expect(resp.status).toBe(200)
+      expect(await resp.text()).toBe(expected)
+      // Web socket request.
+      const ws = await codeServer.wsWait(proxyPath + "/cookies", { headers })
+      const got = await new Promise((resolve) => {
+        ws.send("init")
+        ws.on("message", (msg) => resolve(msg))
+      })
+      ws.terminate()
+      expect(got).toBe(expected)
+    }
+  })
+
+  it("should proxy when no cookies", async () => {
+    codeServer = await integration.setup(["--auth=none"])
+
+    e.get("/wsup/cookies", (req, res) => {
+      res.writeHead(HttpCode.Ok, { "Content-Type": "text/plain" })
+      res.end(req.headers.cookie || "no cookies")
+    })
+
+    const resp = await codeServer.fetch(proxyPath + "/cookies")
     expect(resp.status).toBe(200)
-    const text = await resp.text()
-    expect(text).toBe(`cookie1=${encodedValue}; cookie2=hello`)
+    expect(await resp.text()).toBe("no cookies")
   })
 })

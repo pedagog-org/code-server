@@ -8,7 +8,8 @@ import { errorHandler } from "./routes/errors"
 import { canConnect } from "./util"
 
 export interface EditorSessionEntry {
-  workspace: {
+  // Not set for a window that has no folder open.
+  workspace?: {
     id: string
     folders: {
       uri: {
@@ -38,7 +39,7 @@ export async function makeEditorSessionManagerServer(
 ): Promise<http.Server> {
   const router = express()
 
-  router.use(express.json())
+  router.use(express.json({ inflate: false }))
 
   router.get<{}, GetSessionResponse | string | unknown, undefined, { filePath?: string }>(
     "/session",
@@ -98,7 +99,7 @@ export class EditorSessionManager {
       if (matchCheckResults.has(entry.socketPath)) {
         return matchCheckResults.get(entry.socketPath)!
       }
-      const result = entry.workspace.folders.some((folder) => filePath.startsWith(folder.uri.path + path.sep))
+      const result = entry.workspace?.folders.some((folder) => filePath.startsWith(folder.uri.path + path.sep)) ?? false
       matchCheckResults.set(entry.socketPath, result)
       return result
     }

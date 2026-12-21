@@ -75,6 +75,17 @@ describe("login", () => {
       expect(htmlContent).toContain("Missing password")
     })
 
+    it("should reject compressed request bodies", async () => {
+      for (const encoding of ["br", "gzip", "deflate"]) {
+        const resp = await codeServer().fetch("/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", "Content-Encoding": encoding },
+          body: "password=test",
+        })
+        expect(resp.status).toBe(415)
+      }
+    })
+
     it("should return HTML with 'Incorrect password' message", async () => {
       const params = new URLSearchParams()
       params.append("password", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
@@ -88,6 +99,40 @@ describe("login", () => {
       const htmlContent = await resp.text()
 
       expect(htmlContent).toContain("Incorrect password")
+    })
+
+    it("should set a session cookie without --cookie-max-age-seconds", async () => {
+      const resp = await codeServer().fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "password=test",
+        redirect: "manual",
+      })
+      const cookie = resp.headers.get("set-cookie") || ""
+      expect(cookie).toContain("code-server-session=")
+      expect(cookie).not.toMatch(/Max-Age|Expires/i)
+    })
+
+    it("should set Max-Age on the login cookie with --cookie-max-age-seconds", async () => {
+      await codeServer().dispose()
+      process.env.PASSWORD = "test"
+      _codeServer = await integration.setup(["--auth=password", "--cookie-max-age-seconds=3600"], "")
+      const resp = await codeServer().fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: "password=test",
+        redirect: "manual",
+      })
+      expect(resp.headers.get("set-cookie")).toContain("Max-Age=3600")
+    })
+
+    it("should show the login page, not a 500, for a malformed session cookie", async () => {
+      const resp = await codeServer().fetch("/login", {
+        method: "GET",
+        headers: { Cookie: "code-server-session=$x" },
+      })
+      expect(resp.status).toBe(200)
+      expect(await resp.text()).toContain("<title>")
     })
 
     it("should return correct app-name", async () => {

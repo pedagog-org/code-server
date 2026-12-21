@@ -1,80 +1,149 @@
-name: Draft release
+name: Release
+
+# pedagog-org/code-server's release: builds the packages from a commit on main and leaves them in a
+# draft release whose target is that commit. A person publishes the draft; publishing creates the
+# tag at the draft's target, so the tag is always the commit the files were built from.
+#
+#   prepare         Works out the version, the commit (the dispatched commit unless given) and the
+#                   targets to build.
+#   package-*       Build the packages from that commit (upstream's build steps, plus a VS Code
+#                   build cache).
+#   pedagog-checks  Runs pedagog-checks.yaml on the linux-x64 package: policies, the AI gate, the
+#                   VS Code version and the npm audit gate.
+#   draft           Creates the draft release with the files and their sha256s. It never creates
+#                   or moves a tag.
+#
+# Differences from upstream's release.yaml (keep them small, so upstream merges stay mechanical):
+# no pull_request_target trigger, no approval environment, App token or attestations (those are
+# coder's own infrastructure), versions may end in -pedagog.N, a targets input, the build cache and
+# pedagog-checks.
 
 on:
   workflow_dispatch:
     inputs:
       version:
+        description: "Version to release, e.g. 4.151.0-pedagog.1 (the major version is always 4)"
         type: string
         required: true
-      targets:
-        description: "Comma-separated targets to build (linux-x64,linux-arm64,darwin-x64,darwin-arm64). Empty builds all."
+      commit:
+        description: "Full SHA of the commit on main to release (default: the dispatched commit)"
         type: string
         required: false
         default: ""
-  pull_request_target:
-    types:
-      - closed
-    branches:
-      - main
+      prerelease:
+        description: "Mark the release as a pre-release"
+        type: boolean
+        default: false
+      targets:
+        description: "Comma-separated targets to build (linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64). Empty builds all."
+        type: string
+        required: false
+        default: ""
 
-permissions:
-  contents: write # For creating releases.
-  discussions: write #  For creating a discussion.
+permissions: {}
 
-# Cancel in-progress runs for pull requests when developers push
-# additional changes
+# Releases never cancel each other.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
-  generate-matrix:
-    runs-on: ubuntu-22.04
-    if: >-
-      (github.event_name == 'workflow_dispatch') ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true && startsWith(github.head_ref, 'update/'))
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
     outputs:
-      linux: ${{ steps.set.outputs.linux }}
-      macos: ${{ steps.set.outputs.macos }}
+      version: ${{ steps.prepare.outputs.version }}
+      commit: ${{ steps.prepare.outputs.commit }}
+      prerelease: ${{ steps.prepare.outputs.prerelease }}
+      linux: ${{ steps.targets.outputs.linux }}
+      macos: ${{ steps.targets.outputs.macos }}
+      windows: ${{ steps.targets.outputs.windows }}
     steps:
-      - id: set
+      - name: Work out the version and the commit
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          T="${{ inputs.targets }}"
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          # Releases come from main only.
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || fail "Run this workflow on main, not $GITHUB_REF."
+
+          version="$INPUT_VERSION"
+          commit="${INPUT_COMMIT:-$GITHUB_SHA}"
+          prerelease="$INPUT_PRERELEASE"
+
+          # v4.106.0-pedagog.1 becomes 4.106.0-pedagog.1: code-server keeps VS Code's minor and patch.
+          version=${version#v}
+          version=4${version:1}
+          [[ "$version" =~ ^4\.[0-9]+\.[0-9]+(-rc\.[0-9]+|-pedagog\.[0-9]+)?$ ]] || fail "Version must look like 4.106.0-pedagog.1, got '$version'."
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Commit must be a full 40-character SHA, got '$commit'."
+
+          # The commit must be on main: main is identical to it or ahead of it.
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)"
+          [[ "$status" == "identical" || "$status" == "ahead" ]] || fail "$commit is not on main."
+
+          {
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version from $commit (pre-release: $prerelease)."
+
+      - name: Work out the targets
+        id: targets
+        env:
+          T: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          include() { [[ -z "$T" || ",$T," == *",$1,"* ]]; }
           linux='[]'
           macos='[]'
-
-          include() { [ -z "$T" ] || [[ "$T" == *"$1"* ]]; }
-
-          if include linux-x64;    then linux=$(echo "$linux" | jq -c '. + [{"npm_arch":"x64","vscode_arch":"x64","package_arch":"amd64"}]');     fi
-          if include linux-arm64;  then linux=$(echo "$linux" | jq -c '. + [{"npm_arch":"arm64","vscode_arch":"arm64","package_arch":"arm64"}]');  fi
-          if include darwin-x64;   then macos=$(echo "$macos" | jq -c '. + [{"os":"macos-15-intel","vscode_target":"darwin-x64"}]');               fi
-          if include darwin-arm64; then macos=$(echo "$macos" | jq -c '. + [{"os":"macos-latest","vscode_target":"darwin-arm64"}]');               fi
-
-          echo "linux=$linux" >> $GITHUB_OUTPUT
-          echo "macos=$macos" >> $GITHUB_OUTPUT
+          windows=false
+          if include linux-x64; then linux=$(jq -c '. + [{"npm_arch":"x64","vscode_arch":"x64","package_arch":"amd64"}]' <<<"$linux"); fi
+          if include linux-arm64; then linux=$(jq -c '. + [{"npm_arch":"arm64","vscode_arch":"arm64","package_arch":"arm64"}]' <<<"$linux"); fi
+          if include darwin-x64; then macos=$(jq -c '. + [{"os":"macos-15-intel","vscode_target":"darwin-x64"}]' <<<"$macos"); fi
+          if include darwin-arm64; then macos=$(jq -c '. + [{"os":"macos-latest","vscode_target":"darwin-arm64"}]' <<<"$macos"); fi
+          if include win32-x64; then windows=true; fi
+          {
+            echo "linux=$linux"
+            echo "macos=$macos"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
 
   package-linux:
-    needs: generate-matrix
     name: ${{ format('linux-{0}', matrix.vscode_arch) }}
     runs-on: ubuntu-22.04
-    if: needs.generate-matrix.outputs.linux != '[]'
+    needs: prepare
+    permissions:
+      contents: read
+
+    if: needs.prepare.outputs.linux != '[]'
 
     strategy:
       matrix:
-        include: ${{ fromJSON(needs.generate-matrix.outputs.linux) }}
+        include: ${{ fromJSON(needs.prepare.outputs.linux) }}
 
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: 1
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
-      TAG: ${{ inputs.version || github.event.pull_request.head.ref || github.ref_name }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       # Set release package name.
       ARCH: ${{ matrix.package_arch }}
       # Cross-compile target.
       VSCODE_ARCH: ${{ matrix.vscode_arch }}
       npm_config_arch: ${{ matrix.npm_arch }}
       # Ensure native modules are built from source to avoid prebuilds and use
-      # the correct version of glibc.
+      # the correct version of glibc.  Although we use pnpm, this npm flag
+      # appears to still work for argon2, and VS Code has its own configuration
+      # for building from source.
       npm_config_build_from_source: true
       # Gulp target name.
       # TODO: Pull from VSCODE_ARCH instead.
@@ -92,102 +161,80 @@ jobs:
           curl -sSfL https://github.com/goreleaser/nfpm/releases/download/v2.3.1/nfpm_2.3.1_`uname -s`_`uname -m`.tar.gz | tar -C ~/.local/bin -zxv nfpm
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Strip update/ and v from tag and set major version
-        run: |
-          version=${TAG#update/}
-          version=${version#v}
-          version=4${version:1}
-          echo "VERSION=$version" >> $GITHUB_ENV
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
+          # The commit prepare checked is on main, never a PR head.
+          ref: ${{ needs.prepare.outputs.commit }}
           submodules: true
+          persist-credentials: false
       - run: quilt push -a
-      - name: Get VS Code submodule hash
-        id: vscode-hash
-        run: echo "hash=$(git -C lib/vscode rev-parse HEAD)" >> $GITHUB_OUTPUT
-      - name: Restore VS Code build cache
-        id: vscode-cache
-        uses: actions/cache@v4
+      # pedagog: reuse the VS Code build when the same version is re-run from the same commit (the
+      # build embeds both).
+      - name: Restore the VS Code build
+        id: cache-vscode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: lib/vscode-reh-web-${{ env.VSCODE_TARGET }}
-          key: vscode-build-${{ env.VSCODE_TARGET }}-${{ steps.vscode-hash.outputs.hash }}-${{ hashFiles('patches/*.diff') }}
-      - name: Restore lib/vscode/build node_modules cache
-        id: vscode-build-nm-cache
-        uses: actions/cache@v4
-        with:
-          path: lib/vscode/build/node_modules
-          key: vscode-build-nm-${{ hashFiles('lib/vscode/build/package-lock.json') }}
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+          key: vscode-release-${{ env.VSCODE_TARGET }}-${{ env.VERSION }}-${{ needs.prepare.outputs.commit }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
           node-version-file: .node-version
-          cache: npm
+          cache: pnpm
           cache-dependency-path: |
-            package-lock.json
-            test/package-lock.json
+            pnpm-lock.yaml
+            test/pnpm-lock.yaml
 
       - name: Build
         env:
-          VSCODE_CACHE_HIT: ${{ steps.vscode-cache.outputs.cache-hit }}
-          VSCODE_BUILD_NM_CACHE_HIT: ${{ steps.vscode-build-nm-cache.outputs.cache-hit }}
+          VSCODE_CACHE_HIT: ${{ steps.cache-vscode.outputs.cache-hit }}
         run: |
-          cd lib/vscode
-          if [ "$VSCODE_BUILD_NM_CACHE_HIT" != "true" ]; then
-            (cd build && npm ci)
-          fi
+          cd lib/vscode/build
+          pnpm install --frozen-lockfile
+          cd ..
           source ./build/azure-pipelines/linux/setup-env.sh
           # Run preinstall script before root dependencies are installed
           # so that v8 headers are patched correctly for native modules.
-          node build/npm/preinstall.ts
+          pnpm run preinstall
           cd ../..
-          npm ci
-          npm run build
-          if [ "$VSCODE_CACHE_HIT" != "true" ]; then npm run build:vscode; fi
+          pnpm install --frozen-lockfile
+          pnpm run build
+          if [[ "$VSCODE_CACHE_HIT" != "true" ]]; then pnpm run build:vscode; fi
 
       # Platform-agnostic NPM package.
-      - run: npm run release
+      - run: pnpm run release
         if: ${{ matrix.vscode_arch == 'x64' }}
-      - run: tar -czf package.tar.gz release
+      # Into release-packages with the platform packages, so the artifact is one flat directory.
+      - run: mkdir -p release-packages && tar -czf release-packages/package.tar.gz release
         if: ${{ matrix.vscode_arch == 'x64' }}
-      - run: |
-          sed "/^## Unreleased/,/^## / ! d" CHANGELOG.md | head -n -2 | tail -n +3 > .cache/release-notes
-        if: ${{ matrix.vscode_arch == 'x64' }}
-      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: ${{ matrix.vscode_arch == 'x64' }}
-        with:
-          draft: true
-          discussion_category_name: "📣 Announcements"
-          files: package.tar.gz
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
-          body_path: .cache/release-notes
 
       # Platform-specific release.
-      - run: KEEP_MODULES=1 npm run release
-      - run: npm run package
-      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+      - run: KEEP_MODULES=1 pnpm run release
+      - run: pnpm run package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          draft: true
-          discussion_category_name: "📣 Announcements"
-          files: ./release-packages/*
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
+          name: ${{ format('release-linux-{0}', matrix.vscode_arch) }}
+          path: release-packages/*
+          if-no-files-found: error
 
   package-macos:
-    needs: generate-matrix
     name: ${{ matrix.vscode_target }}
     runs-on: ${{ matrix.os }}
-    if: needs.generate-matrix.outputs.macos != '[]'
-
+    needs: prepare
+    permissions:
+      contents: read
+    if: needs.prepare.outputs.macos != '[]'
     strategy:
       matrix:
-        include: ${{ fromJSON(needs.generate-matrix.outputs.macos) }}
-
+        include: ${{ fromJSON(needs.prepare.outputs.macos) }}
     env:
       VSCODE_TARGET: ${{ matrix.vscode_target }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      TAG: ${{ inputs.version || github.event.pull_request.head.ref || github.ref_name }}
+      VERSION: ${{ needs.prepare.outputs.version }}
       # Ensure native modules are built from source to avoid prebuilds.
+      # Although we use pnpm, this npm flag appears to still work for argon2,
+      # and VS Code has its own configuration for building from source.
       npm_config_build_from_source: true
 
     steps:
@@ -202,47 +249,253 @@ jobs:
           curl -sSfL https://github.com/goreleaser/nfpm/releases/download/v2.3.1/nfpm_2.3.1_`uname -s`_`uname -m`.tar.gz | tar -C ~/.local/bin -zxv nfpm
           echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Strip update/ and v from tag and set major version
-        run: |
-          version=${TAG#update/}
-          version=${version#v}
-          version=4${version:1}
-          echo "VERSION=$version" >> $GITHUB_ENV
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          # The commit prepare checked is on main, never a PR head.
+          ref: ${{ needs.prepare.outputs.commit }}
+          submodules: true
+          persist-credentials: false
+      - run: quilt push -a
+      # pedagog: reuse the VS Code build when the same version is re-run from the same commit (the
+      # build embeds both).
+      - name: Restore the VS Code build
+        id: cache-vscode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lib/vscode-reh-web-${{ env.VSCODE_TARGET }}
+          key: vscode-release-${{ env.VSCODE_TARGET }}-${{ env.VERSION }}-${{ needs.prepare.outputs.commit }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            test/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run build:vscode
+        if: steps.cache-vscode.outputs.cache-hit != 'true'
+      - run: KEEP_MODULES=1 pnpm run release
+      - run: pnpm run test:native
+
+      - run: pnpm run package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ format('release-{0}', matrix.vscode_target) }}
+          path: release-packages/*
+          if-no-files-found: error
+
+  package-windows:
+    name: win32-x64
+    runs-on: windows-2022
+    needs: prepare
+    if: needs.prepare.outputs.windows == 'true'
+    permissions:
+      contents: read
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      VSCODE_TARGET: win32-x64
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # Ensure native modules are built from source to avoid prebuilds.
+      # Although we use pnpm, this npm flag appears to still work for argon2,
+      # and VS Code has its own configuration for building from source.
+      npm_config_build_from_source: true
+      OS: windows
+
+    steps:
+      # Git rewrites line endings on windows by default, which turns every
+      # shell script the build is made of into one bash cannot read, and
+      # every name in patches/series into one with a stray return.
+      - name: Keep line endings as they are in the repository
+        run: git config --global core.autocrlf false
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
+          # The commit prepare checked is on main, never a PR head.
+          ref: ${{ needs.prepare.outputs.commit }}
           submodules: true
-      - run: quilt push -a
-      - name: Get VS Code submodule hash
-        id: vscode-hash
-        run: echo "hash=$(git -C lib/vscode rev-parse HEAD)" >> $GITHUB_OUTPUT
-      - name: Restore VS Code build cache
-        id: vscode-cache
-        uses: actions/cache@v4
-        with:
-          path: lib/vscode-reh-web-${{ env.VSCODE_TARGET }}
-          key: vscode-build-${{ env.VSCODE_TARGET }}-${{ steps.vscode-hash.outputs.hash }}-${{ hashFiles('patches/*.diff') }}
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+          persist-credentials: false
+
+      # quilt has no windows build. The patches are ordinary -p1 diffs
+      # against the repository root, so git applies them in series order.
+      - name: Apply patches
+        run: |
+          while read -r patch; do
+            case "$patch" in '' | '#'*) continue ;; esac
+            echo "applying $patch"
+            git apply --whitespace=nowarn "patches/$patch"
+          done < patches/series
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
           node-version-file: .node-version
-          cache: npm
+          cache: pnpm
           cache-dependency-path: |
-            package-lock.json
-            test/package-lock.json
+            pnpm-lock.yaml
+            test/pnpm-lock.yaml
 
-      - run: npm ci
-      - run: npm run build
-      - name: Build VS Code
-        if: steps.vscode-cache.outputs.cache-hit != 'true'
-        run: npm run build:vscode
-      - run: KEEP_MODULES=1 npm run release
-      - run: npm run test:native
+      # pnpm hands every script it runs to cmd, which cannot run the shell
+      # scripts this repository is built out of. Point it at the same bash
+      # the steps here use rather than at a path, which moves between
+      # images.
+      - name: Let pnpm run shell scripts
+        run: echo "pnpm_config_script_shell=$(cygpath -w "$(command -v bash)")" >> $GITHUB_ENV
 
-      - run: npm run package
-      - uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+      # The build merges json by handing jq a process substitution, which
+      # bash presents as a file under /dev/fd. The jq on this image is a
+      # windows program and cannot open those, so it reads the second input
+      # as nothing and the merge fails. Both the product and the package
+      # merge go through here.
+      - name: Let jq read what bash hands it
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          cat > "$RUNNER_TEMP/shim/jq" <<'SHIM'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          for arg in "$@"; do
+            case $arg in
+              /dev/fd/* | /proc/*/fd/*)
+                copy=$(mktemp)
+                cat "$arg" > "$copy"
+                args+=("$copy")
+                ;;
+              *) args+=("$arg") ;;
+            esac
+          done
+          exec jq.exe "${args[@]}"
+          SHIM
+          chmod +x "$RUNNER_TEMP/shim/jq"
+          echo "$RUNNER_TEMP/shim" >> $GITHUB_PATH
+
+      # Stamping version details into the native binaries clears any
+      # signature they arrived with and asks signtool whether there is one.
+      # That only reads and removes, so it wants no certificate and signs
+      # nothing. It just has to be findable, and the sdk carrying it is not
+      # on the path.
+      - name: Put signtool on the path
+        run: |
+          sdk=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin"/*/x64 | sort -V | tail -1)
+          test -x "$sdk/signtool.exe"
+          cygpath -w "$sdk" >> $GITHUB_PATH
+
+      # build-release.sh copies the tree with rsync, which neither windows
+      # nor the git bash on this image has. MSYS2 is already here, just not
+      # on the path.
+      - name: Install rsync
+        shell: cmd
+        run: C:\msys64\usr\bin\pacman -Sy --noconfirm --needed rsync
+
+      # Only rsync crosses over. Putting msys2's /usr/bin in front instead
+      # breaks the release step: pnpm on the path is a shell script whose
+      # shebang reads /usr/bin/env bash, so with msys2 first it is msys2's
+      # bash that runs it, and crossing into a second msys runtime does not
+      # carry the environment. pnpm then sees no script-shell and falls back
+      # to cmd, which cannot run ./ci/build/build-release.sh, and
+      # KEEP_MODULES is dropped on the way. A forwarder avoids the whole
+      # class: rsync is a native exe that loads its runtime from beside
+      # itself, and nothing else on the path moves.
+      - name: Reach rsync without moving the path
+        run: |
+          cat > "$RUNNER_TEMP/shim/rsync" <<'SHIM'
+          #!/usr/bin/env bash
+          exec /c/msys64/usr/bin/rsync.exe "$@"
+          SHIM
+          chmod +x "$RUNNER_TEMP/shim/rsync"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: pnpm run build:vscode
+      - run: KEEP_MODULES=1 pnpm run release
+
+      # Of the two tars on this image it is git bash's GNU one that can
+      # rename the tree's top directory as it archives; the windows bsdtar
+      # is built without substitution support. Asserted rather than
+      # assumed, since the two are interchangeable everywhere except here.
+      - name: Package
+        run: |
+          case "$(tar --version | head -1)" in
+            *GNU*) ;;
+            *) echo "expected GNU tar for --transform, got $(tar --version | head -1)" >&2; exit 1 ;;
+          esac
+          pnpm run package
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          draft: true
-          discussion_category_name: "📣 Announcements"
-          files: ./release-packages/*
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
+          name: release-win32-x64
+          path: release-packages/*
+          if-no-files-found: error
+
+  pedagog-checks:
+    name: Pedagog checks
+    needs: [prepare, package-linux]
+    if: contains(needs.prepare.outputs.linux, '"vscode_arch":"x64"')
+    uses: ./.github/workflows/pedagog-checks.yaml
+    with:
+      package-artifact: release-linux-x64
+    permissions:
+      contents: read
+
+  draft:
+    name: Create the draft release
+    needs: [prepare, package-linux, package-macos, package-windows, pedagog-checks]
+    # Skipped targets are fine; a failed or cancelled one is not.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      COMMIT: ${{ needs.prepare.outputs.commit }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release-files
+          merge-multiple: true
+
+      - name: Create the draft
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          tag="v$VERSION"
+          # A tag is never moved or reused.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            fail "Tag $tag already exists. Release a new version instead."
+          fi
+          # A re-run replaces only an unpublished draft for this tag.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+              echo "Deleted the earlier draft $id for $tag."
+            done
+          shopt -s nullglob
+          files=(release-files/*)
+          [[ ${#files[@]} -gt 0 ]] || fail "No release files were built."
+          {
+            echo "Built from $COMMIT by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo
+            echo "Publish with: gh release edit $tag --repo $GITHUB_REPOSITORY --target $COMMIT --draft=false"
+            echo
+            echo '```'
+            (cd release-files && sha256sum *)
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          args=(--repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md")
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$tag" "${args[@]}" "${files[@]}"
+          echo "Drafted $tag at $COMMIT."

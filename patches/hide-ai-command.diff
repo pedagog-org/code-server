@@ -2,7 +2,7 @@ Index: code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chatSetup/ch
 ===================================================================
 --- code-server.orig/lib/vscode/src/vs/workbench/contrib/chat/browser/chatSetup/chatSetupContributions.ts
 +++ code-server/lib/vscode/src/vs/workbench/contrib/chat/browser/chatSetup/chatSetupContributions.ts
-@@ -230,7 +230,10 @@ export class ChatSetupContribution exten
+@@ -238,7 +238,10 @@ export class ChatSetupContribution extends Disposable implements IWorkbenchContr
  					id: CHAT_SETUP_ACTION_ID,
  					title: ChatSetupTriggerAction.CHAT_SETUP_ACTION_LABEL,
  					category: CHAT_CATEGORY,
