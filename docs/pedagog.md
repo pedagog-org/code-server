@@ -57,38 +57,7 @@ sudo mkdir -p /etc/vscode && sudo chown "$USER" /etc/vscode
 cd test && CODE_SERVER_TEST_ENTRY=$PWD/../release ./node_modules/.bin/playwright test --config pedagog/playwright.config.ts
 ```
 
-## Updating to a new upstream release
+## Updating and releasing
 
-1. On a branch, merge the upstream tag with a merge commit: `git merge --no-ff v4.X.Y`.
-2. Resolve `patches/series` by taking upstream's and appending `server-policy.diff`,
-   `hide-ai-command.diff` and `terminal-policy.diff`. Take upstream's version of their patches.
-3. Apply the series to the new `lib/vscode` (`quilt push -a`) and refresh our patches if they
-   fail (`quilt refresh`).
-4. Resolve `release.yaml` by keeping the differences its header lists.
-5. Push the branch: `pedagog-checks` must pass. Then merge the branch into `main` with a merge
-   commit.
-
-## Releasing
-
-1. Run the release from `main`:
-
-   ```sh
-   gh workflow run release.yaml --repo pedagog-org/code-server --ref main --field version=v4.X.Y-pedagog.N
-   ```
-
-2. The run leaves a draft release. Its notes name the commit, the run and the files' sha256s.
-3. Check the debs: download both into a fresh folder, compare their sha256s, and read
-   `usr/lib/code-server/lib/vscode/product.json` (VS Code) and `usr/lib/code-server/package.json`
-   (code-server) from the arm64 deb's `data.tar.gz`, without running anything from it.
-4. Publish at the built commit, then check the tag:
-
-   ```sh
-   gh release edit v4.X.Y-pedagog.N --repo pedagog-org/code-server --target <commit> --draft=false
-   gh api repos/pedagog-org/code-server/commits/v4.X.Y-pedagog.N --jq .sha
-   ```
-
-   Publishing creates the tag at the target. Never move or reuse a tag; a rebuild is a new `-pedagog.N`.
-
-5. Pin it in pedagog-org/recipes (`platforms/ubuntu-22/workspace.yaml`: the assets, tags, sha256s
-   and `provides.vscode`). Merge that PR with a merge commit, then bump pedagog's `recipes`
-   submodule.
+Follow [PEDAGOG-RELEASING.md](../PEDAGOG-RELEASING.md): merging upstream, the checks and what each failure means,
+the draft release, publishing, recipes and rollback.
