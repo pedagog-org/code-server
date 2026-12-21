@@ -152,7 +152,8 @@ jobs:
         run: |
           set -euo pipefail
           code=$(jq -r .version release/lib/vscode/product.json)
-          reported=$(node ./release --version)
+          # Log lines can surround --version's line.
+          reported=$(LOG_LEVEL=error node ./release --version | grep -m 1 ' with Code ' || true)
           echo "product.json: $code; --version: $reported"
           [[ "$reported" == *" with Code $code" ]] || { echo "::error::--version doesn't report Code $code"; exit 1; }
 
