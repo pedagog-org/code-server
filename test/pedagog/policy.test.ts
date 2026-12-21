@@ -66,7 +66,7 @@ describe("pedagog: without policy.json", ["--disable-workspace-trust"], {}, (cod
     await writeUserSettings(codeServer)
   })
 
-  test("the user's settings apply and the AI command is offered", async ({ codeServerPage }) => {
+  test("the user's settings apply", async ({ codeServerPage }) => {
     const page = codeServerPage.page
     await openSettings(codeServerPage)
     await searchSettings(page, "telemetry.telemetryLevel")
@@ -75,7 +75,10 @@ describe("pedagog: without policy.json", ["--disable-workspace-trust"], {}, (cod
     await expect(telemetry).toBeEnabled()
     await expect(page.getByText("Managed by your organization")).toHaveCount(0)
     await screenshot(page, "control-settings")
+  })
 
+  test("the AI command is offered", async ({ codeServerPage }) => {
+    const page = codeServerPage.page
     await openCommandPalette(codeServerPage, aiCommand)
     await expect(page.locator(".quick-input-list .monaco-list-row", { hasText: aiCommand })).toBeVisible()
     await screenshot(page, "control-command-palette")
@@ -120,7 +123,8 @@ describe("pedagog: with policy.json", ["--disable-workspace-trust"], {}, (codeSe
   test("the AI command is hidden", async ({ codeServerPage }) => {
     const page = codeServerPage.page
     await openCommandPalette(codeServerPage, aiCommand)
-    await expect(page.getByText("No matching commands")).toBeVisible()
+    // The palette lists similar commands instead, so wait for the list before checking it.
+    await expect(page.locator(".quick-input-list .monaco-list-row").first()).toBeVisible()
     await expect(page.locator(".quick-input-list .monaco-list-row", { hasText: aiCommand })).toHaveCount(0)
     await screenshot(page, "policy-command-palette")
   })
@@ -129,7 +133,7 @@ describe("pedagog: with policy.json", ["--disable-workspace-trust"], {}, (codeSe
     const entry = process.env.CODE_SERVER_TEST_ENTRY || "."
     const product = JSON.parse(await fs.readFile(path.join(entry, "lib/vscode/product.json"), "utf8"))
     await codeServerPage.navigateMenus(["Help", "About"])
-    const dialog = codeServerPage.page.locator('div[role="dialog"]')
+    const dialog = codeServerPage.page.locator('div[role="dialog"]', { hasText: "code-server:" })
     await expect(dialog).toContainText(`Code: ${product.version}`)
     await screenshot(codeServerPage.page, "about")
   })
