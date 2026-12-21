@@ -1,8 +1,16 @@
 import { promises as fs } from "fs"
+import * as os from "os"
 import * as path from "path"
 import { Page } from "@playwright/test"
 import { describe, test, expect } from "../e2e/baseFixture"
 import { CodeServer, CodeServerPage } from "../e2e/models/CodeServer"
+
+// Terminal shells that log how they were started, then run bash: the policy's stand-in for
+// pedagog's recording wrapper, and the student's own.
+const shellDir = path.join(os.tmpdir(), "pedagog-checks-shells")
+const shellLog = path.join(shellDir, "started.log")
+const policyShell = path.join(shellDir, "policy-shell")
+const studentShell = path.join(shellDir, "student-shell")
 
 // The policy file pedagog's workspace recipe writes (platforms/ubuntu-22/workspace.yaml in
 // pedagog-org/recipes, with ai off). The workflow makes its folder writable for these tests.
@@ -17,6 +25,10 @@ const policies = {
   TelemetryLevel: "off",
   UpdateMode: "none",
   EnableFeedback: false,
+  // The terminal profiles, locked so every terminal and task starts through pedagog's shell.
+  TerminalProfilesLinux: { pedagog: { path: policyShell } },
+  TerminalDefaultProfileLinux: "pedagog",
+  TerminalAutomationProfileLinux: { path: policyShell },
 }
 
 // What a student might set in their own settings.json; each is the opposite of the policy.
@@ -24,7 +36,17 @@ const userSettings = {
   "telemetry.telemetryLevel": "all",
   "update.mode": "manual",
   "chat.disableAIFeatures": false,
+  "terminal.integrated.profiles.linux": { student: { path: studentShell } },
+  "terminal.integrated.defaultProfile.linux": "student",
+  "terminal.integrated.automationProfile.linux": { path: studentShell },
 }
+
+const terminalSettings = [
+  "terminal.integrated.defaultProfile.linux",
+  "terminal.integrated.automationProfile.linux",
+  "terminal.integrated.profiles.linux",
+]
+const task = { label: "pedagog-task", type: "shell", command: "echo pedagog-task-ran", problemMatcher: [] }
 
 const aiCommand = "Use AI Features with Copilot for free..."
 const evidenceDir = path.join(__dirname, "../test-results/pedagog-evidence")
@@ -35,6 +57,36 @@ async function writeUserSettings(codeServer: CodeServer): Promise<void> {
   const file = path.join(await codeServer.workspaceDir, "User/settings.json")
   const seeded = JSON.parse(await fs.readFile(file, "utf8"))
   await fs.writeFile(file, JSON.stringify({ ...seeded, ...userSettings }), "utf8")
+}
+
+async function writeShells(): Promise<void> {
+  await fs.mkdir(shellDir, { recursive: true })
+  for (const [file, name] of [
+    [policyShell, "policy"],
+    [studentShell, "student"],
+  ]) {
+    await fs.writeFile(file, `#!/bin/sh\nprintf '%s %s\\n' ${name} "$*" >> ${shellLog}\nexec /bin/bash "$@"\n`, {
+      mode: 0o755,
+    })
+  }
+  await fs.rm(shellLog, { force: true })
+}
+
+async function writeTask(codeServer: CodeServer): Promise<void> {
+  const dir = path.join(await codeServer.workspaceDir, ".vscode")
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, "tasks.json"), JSON.stringify({ version: "2.0.0", tasks: [task] }), "utf8")
+}
+
+async function shellsStarted(): Promise<string> {
+  return fs.readFile(shellLog, "utf8").catch(() => "")
+}
+
+async function runTask(codeServerPage: CodeServerPage): Promise<void> {
+  await codeServerPage.executeCommandViaMenus("Tasks: Run Task")
+  await codeServerPage.page.waitForSelector(".quick-input-widget:focus-within")
+  await codeServerPage.page.keyboard.type(task.label)
+  await codeServerPage.page.locator(".quick-input-list .monaco-list-row", { hasText: task.label }).first().click()
 }
 
 async function screenshot(page: Page, name: string): Promise<void> {
@@ -63,7 +115,9 @@ async function openCommandPalette(codeServerPage: CodeServerPage, query: string)
 describe("pedagog: without policy.json", ["--disable-workspace-trust"], {}, (codeServer) => {
   test.beforeAll(async () => {
     await fs.rm(policyFile, { force: true })
+    await writeShells()
     await writeUserSettings(codeServer)
+    await writeTask(codeServer)
   })
 
   test("the user's settings apply", async ({ codeServerPage }) => {
@@ -83,13 +137,25 @@ describe("pedagog: without policy.json", ["--disable-workspace-trust"], {}, (cod
     await expect(page.locator(".quick-input-list .monaco-list-row", { hasText: aiCommand })).toBeVisible()
     await screenshot(page, "control-command-palette")
   })
+
+  test("a new terminal and a task start through the student's profiles", async ({ codeServerPage }) => {
+    await fs.rm(shellLog, { force: true })
+    await codeServerPage.focusTerminal()
+    await expect.poll(shellsStarted, { timeout: 30000 }).toMatch(/^student /m)
+    await runTask(codeServerPage)
+    await expect.poll(shellsStarted, { timeout: 30000 }).toMatch(/^student .*pedagog-task-ran/m)
+    expect(await shellsStarted()).not.toMatch(/^policy /m)
+    await screenshot(codeServerPage.page, "control-terminal-and-task")
+  })
 })
 
 describe("pedagog: with policy.json", ["--disable-workspace-trust"], {}, (codeServer) => {
   test.beforeAll(async () => {
     await fs.mkdir(path.dirname(policyFile), { recursive: true })
     await fs.writeFile(policyFile, JSON.stringify(policies), "utf8")
+    await writeShells()
     await writeUserSettings(codeServer)
+    await writeTask(codeServer)
   })
 
   test.afterAll(async () => {
@@ -118,6 +184,29 @@ describe("pedagog: with policy.json", ["--disable-workspace-trust"], {}, (codeSe
     await expect(row.first()).toBeVisible()
     await expect(row.first().locator('[role="checkbox"]')).toHaveAttribute("aria-checked", "true")
     await screenshot(page, "policy-chat.disableAIFeatures")
+  })
+
+  test("the terminal profile settings are managed", async ({ codeServerPage }) => {
+    const page = codeServerPage.page
+    await openSettings(codeServerPage)
+    for (const id of terminalSettings) {
+      await searchSettings(page, id)
+      await expect(
+        page.locator(".settings-editor .setting-item-contents", { hasText: "Managed by your organization" }).first(),
+      ).toBeVisible()
+      await screenshot(page, `policy-${id}`)
+    }
+  })
+
+  test("a new terminal and a task start through the policy's profiles", async ({ codeServerPage }) => {
+    await fs.rm(shellLog, { force: true })
+    await codeServerPage.focusTerminal()
+    await expect.poll(shellsStarted, { timeout: 30000 }).toMatch(/^policy /m)
+    await runTask(codeServerPage)
+    await expect.poll(shellsStarted, { timeout: 30000 }).toMatch(/^policy .*pedagog-task-ran/m)
+    expect(await shellsStarted()).not.toMatch(/^student /m)
+    await screenshot(codeServerPage.page, "policy-terminal-and-task")
+    await fs.writeFile(path.join(evidenceDir, "policy-shells-started.log"), await shellsStarted())
   })
 
   test("the AI command is hidden", async ({ codeServerPage }) => {

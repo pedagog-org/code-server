@@ -29,3 +29,4 @@ disable-file-cache.diff
 csp-hashes.diff
 server-policy.diff
 hide-ai-command.diff
+terminal-policy.diff

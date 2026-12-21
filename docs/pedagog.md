@@ -16,7 +16,11 @@ release tags by merge commits. This note is the fork's own; upstream merges don'
   - It also gives `chat.disableAIFeatures` a `DisableAIFeatures` policy.
 - `patches/hide-ai-command.diff` hides "Use AI Features with Copilot for free..." from the command
   palette when `chat.disableAIFeatures` is on.
-- Both patches come last in `patches/series`, so upstream's patches apply as they are and only
+- `patches/terminal-policy.diff` gives `terminal.integrated.defaultProfile.linux`,
+  `terminal.integrated.automationProfile.linux` and `terminal.integrated.profiles.linux` policies
+  (`TerminalDefaultProfileLinux`, `TerminalAutomationProfileLinux`, `TerminalProfilesLinux`), so
+  `policy.json` can make every terminal and task start through pedagog's shell.
+- Our patches come last in `patches/series`, so upstream's patches apply as they are and only
   ours need refreshing after a merge.
 - `.github/workflows/release.yaml` is upstream's, without coder's own infrastructure (the
   approval environment, the Cloud KMS App token, attestations) and the `pull_request_target`
@@ -41,7 +45,9 @@ release tags by merge commits. This note is the fork's own; upstream merges don'
     `telemetry.telemetryLevel` and `update.mode` show the policy values, are disabled and are
     marked "Managed by your organization" although the student's `settings.json` sets them
     otherwise; `chat.disableAIFeatures` is managed and on; the AI command is gone from the
-    palette; and Help > About reports the same VS Code version.
+    palette; the three terminal profile settings are managed, and a new terminal and a task
+    start through the policy's profile, not the student's; and Help > About reports the same VS
+    Code version.
 - Screenshots are uploaded as the run's `pedagog-checks-screenshots` artifact.
 
 Run them locally against a built release:
@@ -54,9 +60,9 @@ cd test && CODE_SERVER_TEST_ENTRY=$PWD/../release ./node_modules/.bin/playwright
 ## Updating to a new upstream release
 
 1. On a branch, merge the upstream tag with a merge commit: `git merge --no-ff v4.X.Y`.
-2. Resolve `patches/series` by taking upstream's and appending `server-policy.diff` and
-   `hide-ai-command.diff`. Take upstream's version of their patches.
-3. Apply the series to the new `lib/vscode` (`quilt push -a`) and refresh our two patches if they
+2. Resolve `patches/series` by taking upstream's and appending `server-policy.diff`,
+   `hide-ai-command.diff` and `terminal-policy.diff`. Take upstream's version of their patches.
+3. Apply the series to the new `lib/vscode` (`quilt push -a`) and refresh our patches if they
    fail (`quilt refresh`).
 4. Resolve `release.yaml` by keeping the differences its header lists.
 5. Push the branch: `pedagog-checks` must pass. Then merge the branch into `main` with a merge
