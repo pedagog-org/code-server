@@ -1,40 +1,44 @@
 name: Release
 
-# Builds a release from a commit on main, waits for a second person, then tags and publishes it.
+# pedagog-org/code-server's release: builds the packages from a commit on main and leaves them in a
+# draft release whose target is that commit. A person publishes the draft; publishing creates the
+# tag at the draft's target, so the tag is always the commit the files were built from.
 #
-#   prepare    Works out the version and the commit to build: the merge commit of an update/ PR,
-#              or the commit given to a dispatch on main.
-#   package-*  Build the packages from that commit and attest each file's provenance. Nothing here
-#              can create a tag or a release.
-#   approve    Waits in the release-approval environment for a member of
-#              code-server-release-team other than the person who started the run. Then, as the
-#              coder-code-server-release App (its key is in Cloud KMS, and only this job of main's
-#              copy of this file may sign with it), it creates the tag and publishes the release
-#              with the attested files. Releases are immutable once published.
+#   prepare         Works out the version, the commit (the dispatched commit unless given) and the
+#                   targets to build.
+#   package-*       Build the packages from that commit (upstream's build steps, plus a VS Code
+#                   build cache).
+#   pedagog-checks  Runs pedagog-checks.yaml on the linux-x64 package: policies, the AI gate, the
+#                   VS Code version and the npm audit gate.
+#   draft           Creates the draft release with the files and their sha256s. It never creates
+#                   or moves a tag.
 #
-# Publishing the release starts publish.yaml (npm, Docker Hub, GHCR, AUR), which checks that the
-# release came from here before it publishes anything.
+# Differences from upstream's release.yaml (keep them small, so upstream merges stay mechanical):
+# no pull_request_target trigger, no approval environment, App token or attestations (those are
+# coder's own infrastructure), versions may end in -pedagog.N, a targets input, the build cache and
+# pedagog-checks.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to release, e.g. 4.106.0 or 4.106.0-rc.1 (the major version is always 4)"
+        description: "Version to release, e.g. 4.151.0-pedagog.1 (the major version is always 4)"
         type: string
         required: true
       commit:
-        description: "Full SHA of the commit on main to release"
+        description: "Full SHA of the commit on main to release (default: the dispatched commit)"
         type: string
-        required: true
+        required: false
+        default: ""
       prerelease:
-        description: "Publish as a pre-release (npm, Docker and the AUR are not updated)"
+        description: "Mark the release as a pre-release"
         type: boolean
         default: false
-  pull_request_target:
-    types:
-      - closed
-    branches:
-      - main
+      targets:
+        description: "Comma-separated targets to build (linux-x64,linux-arm64,darwin-x64,darwin-arm64,win32-x64). Empty builds all."
+        type: string
+        required: false
+        default: ""
 
 permissions: {}
 
@@ -47,50 +51,38 @@ jobs:
   prepare:
     name: Prepare
     runs-on: ubuntu-24.04
-    if: >-
-      (github.event_name == 'workflow_dispatch') ||
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true && startsWith(github.head_ref, 'update/'))
     permissions:
       contents: read
     outputs:
       version: ${{ steps.prepare.outputs.version }}
       commit: ${{ steps.prepare.outputs.commit }}
       prerelease: ${{ steps.prepare.outputs.prerelease }}
+      linux: ${{ steps.targets.outputs.linux }}
+      macos: ${{ steps.targets.outputs.macos }}
+      windows: ${{ steps.targets.outputs.windows }}
     steps:
       - name: Work out the version and the commit
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_COMMIT: ${{ inputs.commit }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
-          HEAD_REF: ${{ github.head_ref }}
-          MERGE_COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
           set -euo pipefail
           fail() { echo "::error::$*"; exit 1; }
 
-          # The tag is created by main's copy of this file only (the release-approval environment
-          # and Cloud KMS both require it), so a dispatch from any other ref is refused here.
+          # Releases come from main only.
           [[ "$GITHUB_REF" == "refs/heads/main" ]] || fail "Run this workflow on main, not $GITHUB_REF."
 
-          if [[ "$EVENT" == "pull_request_target" ]]; then
-            # The merge commit of the update/ PR, which is on main.
-            version="$HEAD_REF"
-            commit="$MERGE_COMMIT"
-            prerelease=false
-          else
-            version="$INPUT_VERSION"
-            commit="$INPUT_COMMIT"
-            prerelease="$INPUT_PRERELEASE"
-          fi
+          version="$INPUT_VERSION"
+          commit="${INPUT_COMMIT:-$GITHUB_SHA}"
+          prerelease="$INPUT_PRERELEASE"
 
-          # update/1.106.0 or v4.106.0 becomes 4.106.0: code-server keeps VS Code's minor and patch.
-          version=${version#update/}
+          # v4.106.0-pedagog.1 becomes 4.106.0-pedagog.1: code-server keeps VS Code's minor and patch.
           version=${version#v}
           version=4${version:1}
-          [[ "$version" =~ ^4\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || fail "Version must look like 4.106.0 or 4.106.0-rc.1, got '$version'."
+          [[ "$version" =~ ^4\.[0-9]+\.[0-9]+(-rc\.[0-9]+|-pedagog\.[0-9]+)?$ ]] || fail "Version must look like 4.106.0-pedagog.1, got '$version'."
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "Commit must be a full 40-character SHA, got '$commit'."
 
           # The commit must be on main: main is identical to it or ahead of it.
@@ -104,24 +96,39 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Releasing v$version from $commit (pre-release: $prerelease)."
 
+      - name: Work out the targets
+        id: targets
+        env:
+          T: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          include() { [[ -z "$T" || ",$T," == *",$1,"* ]]; }
+          linux='[]'
+          macos='[]'
+          windows=false
+          if include linux-x64; then linux=$(jq -c '. + [{"npm_arch":"x64","vscode_arch":"x64","package_arch":"amd64"}]' <<<"$linux"); fi
+          if include linux-arm64; then linux=$(jq -c '. + [{"npm_arch":"arm64","vscode_arch":"arm64","package_arch":"arm64"}]' <<<"$linux"); fi
+          if include darwin-x64; then macos=$(jq -c '. + [{"os":"macos-15-intel","vscode_target":"darwin-x64"}]' <<<"$macos"); fi
+          if include darwin-arm64; then macos=$(jq -c '. + [{"os":"macos-latest","vscode_target":"darwin-arm64"}]' <<<"$macos"); fi
+          if include win32-x64; then windows=true; fi
+          {
+            echo "linux=$linux"
+            echo "macos=$macos"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
+
   package-linux:
     name: ${{ format('linux-{0}', matrix.vscode_arch) }}
     runs-on: ubuntu-22.04
     needs: prepare
     permissions:
       contents: read
-      id-token: write # To sign the provenance attestations.
-      attestations: write
+
+    if: needs.prepare.outputs.linux != '[]'
 
     strategy:
       matrix:
-        include:
-          - npm_arch: x64
-            vscode_arch: x64
-            package_arch: amd64
-          - npm_arch: arm64
-            vscode_arch: arm64
-            package_arch: arm64
+        include: ${{ fromJSON(needs.prepare.outputs.linux) }}
 
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -160,9 +167,15 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           submodules: true
           persist-credentials: false
-          # A merged update/ PR starts a release through pull_request_target.
-          allow-unsafe-pr-checkout: true
       - run: quilt push -a
+      # pedagog: reuse the VS Code build when the same version is re-run from the same commit (the
+      # build embeds both).
+      - name: Restore the VS Code build
+        id: cache-vscode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lib/vscode-reh-web-${{ env.VSCODE_TARGET }}
+          key: vscode-release-${{ env.VSCODE_TARGET }}-${{ env.VERSION }}-${{ needs.prepare.outputs.commit }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
@@ -173,6 +186,8 @@ jobs:
             test/pnpm-lock.yaml
 
       - name: Build
+        env:
+          VSCODE_CACHE_HIT: ${{ steps.cache-vscode.outputs.cache-hit }}
         run: |
           cd lib/vscode/build
           pnpm install --frozen-lockfile
@@ -184,7 +199,7 @@ jobs:
           cd ../..
           pnpm install --frozen-lockfile
           pnpm run build
-          pnpm run build:vscode
+          if [[ "$VSCODE_CACHE_HIT" != "true" ]]; then pnpm run build:vscode; fi
 
       # Platform-agnostic NPM package.
       - run: pnpm run release
@@ -197,10 +212,6 @@ jobs:
       - run: KEEP_MODULES=1 pnpm run release
       - run: pnpm run package
 
-      # The approve job and publish.yaml check every file against these.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-packages/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ format('release-linux-{0}', matrix.vscode_arch) }}
@@ -213,15 +224,10 @@ jobs:
     needs: prepare
     permissions:
       contents: read
-      id-token: write # To sign the provenance attestations.
-      attestations: write
+    if: needs.prepare.outputs.macos != '[]'
     strategy:
       matrix:
-        include:
-          - os: macos-15-intel
-            vscode_target: darwin-x64
-          - os: macos-latest
-            vscode_target: darwin-arm64
+        include: ${{ fromJSON(needs.prepare.outputs.macos) }}
     env:
       VSCODE_TARGET: ${{ matrix.vscode_target }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -249,9 +255,15 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           submodules: true
           persist-credentials: false
-          # A merged update/ PR starts a release through pull_request_target.
-          allow-unsafe-pr-checkout: true
       - run: quilt push -a
+      # pedagog: reuse the VS Code build when the same version is re-run from the same commit (the
+      # build embeds both).
+      - name: Restore the VS Code build
+        id: cache-vscode
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: lib/vscode-reh-web-${{ env.VSCODE_TARGET }}
+          key: vscode-release-${{ env.VSCODE_TARGET }}-${{ env.VERSION }}-${{ needs.prepare.outputs.commit }}
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
         with:
@@ -264,15 +276,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run build:vscode
+        if: steps.cache-vscode.outputs.cache-hit != 'true'
       - run: KEEP_MODULES=1 pnpm run release
       - run: pnpm run test:native
 
       - run: pnpm run package
 
-      # The approve job and publish.yaml check every file against these.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-packages/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ format('release-{0}', matrix.vscode_target) }}
@@ -283,10 +292,9 @@ jobs:
     name: win32-x64
     runs-on: windows-2022
     needs: prepare
+    if: needs.prepare.outputs.windows == 'true'
     permissions:
       contents: read
-      id-token: write # To sign the provenance attestations.
-      attestations: write
 
     defaults:
       run:
@@ -315,8 +323,6 @@ jobs:
           ref: ${{ needs.prepare.outputs.commit }}
           submodules: true
           persist-credentials: false
-          # A merged update/ PR starts a release through pull_request_target.
-          allow-unsafe-pr-checkout: true
 
       # quilt has no windows build. The patches are ordinary -p1 diffs
       # against the repository root, so git applies them in series order.
@@ -423,150 +429,73 @@ jobs:
           esac
           pnpm run package
 
-      # The approve job and publish.yaml check every file against these.
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: release-packages/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-win32-x64
           path: release-packages/*
           if-no-files-found: error
 
-  approve:
-    name: Approve, tag and publish the release
-    needs: [prepare, package-linux, package-macos, package-windows]
-    runs-on: ubuntu-24.04
-    # A member of code-server-release-team other than the person who started the run approves
-    # here. Only this job of main's copy of this file, in this environment, may sign as
-    # coder-code-server-release, the only actor the "Release tags (App only)" ruleset lets create
-    # tags.
-    environment: release-approval
+  pedagog-checks:
+    name: Pedagog checks
+    needs: [prepare, package-linux]
+    if: contains(needs.prepare.outputs.linux, '"vscode_arch":"x64"')
+    uses: ./.github/workflows/pedagog-checks.yaml
+    with:
+      package-artifact: release-linux-x64
     permissions:
       contents: read
-      id-token: write # Cloud KMS signs the App's JWT.
-      attestations: read
+
+  draft:
+    name: Create the draft release
+    needs: [prepare, package-linux, package-macos, package-windows, pedagog-checks]
+    # Skipped targets are fine; a failed or cancelled one is not.
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       COMMIT: ${{ needs.prepare.outputs.commit }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
     steps:
-      # For the tags, the history of main and the changelog. Nothing from the tree runs here.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-          # A merged update/ PR starts a release through pull_request_target. This checks out
-          # main, not the PR head.
-          allow-unsafe-pr-checkout: true
-
-      # Here and not in prepare, because the tags can change while the run waits for approval.
-      - name: Check the tag
-        id: check
-        run: |
-          set -euo pipefail
-          fail() { echo "::error::$*"; exit 1; }
-          tag="v$VERSION"
-
-          git merge-base --is-ancestor "$COMMIT" origin/main || fail "$COMMIT is not on main."
-
-          # A re-run finds the tag the first attempt created.
-          if existing="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")"; then
-            [[ "$existing" == "$COMMIT" ]] || fail "Tag $tag already exists at $existing, not at $COMMIT."
-            echo "Tag $tag already exists at $COMMIT."
-            echo "create_tag=false" >> "$GITHUB_OUTPUT"
-          else
-            # Versions only go up, and a release never comes from before the last one.
-            latest="$(git tag --list 'v*' --sort=-version:refname | grep -E -m 1 '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
-            if [[ -n "$latest" ]]; then
-              printf '%s\n' "${latest#v}" "${VERSION%%-*}" | sort -V -C || fail "$tag is not newer than $latest, the latest release."
-              [[ "${VERSION%%-*}" != "${latest#v}" ]] || fail "$latest is already released."
-              git merge-base --is-ancestor "$latest" "$COMMIT" || fail "$COMMIT is older than the commit released as $latest."
-            fi
-            echo "create_tag=true" >> "$GITHUB_OUTPUT"
-          fi
-
-          # The release notes are the changelog's Unreleased section at the released commit.
-          mkdir -p "$RUNNER_TEMP/notes"
-          git show "$COMMIT:CHANGELOG.md" | sed "/^## Unreleased/,/^## / ! d" | head -n -2 | tail -n +3 > "$RUNNER_TEMP/notes/release-notes.md"
-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: release-files
           merge-multiple: true
 
-      # Every file must have been built and attested by this workflow, from main.
-      - name: Verify the files
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Create the draft
         run: |
           set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          tag="v$VERSION"
+          # A tag is never moved or reused.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            fail "Tag $tag already exists. Release a new version instead."
+          fi
+          # A re-run replaces only an unpublished draft for this tag.
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            --jq ".[] | select(.draft and .tag_name == \"$tag\") | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+              echo "Deleted the earlier draft $id for $tag."
+            done
           shopt -s nullglob
           files=(release-files/*)
-          [[ ${#files[@]} -gt 0 ]] || { echo "::error::No release files were built."; exit 1; }
-          for f in "${files[@]}"; do
-            gh attestation verify "$f" \
-              --repo "$GITHUB_REPOSITORY" \
-              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yaml" \
-              --source-ref refs/heads/main \
-              --deny-self-hosted-runners
-          done
-          sha256sum "${files[@]}" | tee "$RUNNER_TEMP/notes/SHA256SUMS"
-
-      - name: Generate release App token
-        id: app_token
-        uses: coder/github-app-token-action@00eaec58ee1bfea9c8b48655b7ab7470b07739e5 # main 2026-11-17
-        with:
-          client-id: ${{ secrets.CODER_RELEASE_PUBLISHER_APP_ID }}
-          kms-key: ${{ secrets.CODER_RELEASE_PUBLISHER_APP_KMS_KEY }}
-          workload-identity-provider: ${{ secrets.APP_KEYS_WORKLOAD_ID_PROVIDER }}
-          owner: coder
-          repositories: code-server
-          permissions: |
-            contents: write
-            workflows: write
-
-      # An annotated tag, through the API: nothing is pushed from this job's checkout.
-      - name: Create the tag
-        if: ${{ steps.check.outputs.create_tag == 'true' }}
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-        run: |
-          set -euo pipefail
-          tag="v$VERSION"
-          tag_object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags" \
-            -f tag="$tag" -f message="Release $tag" -f object="$COMMIT" -f type=commit \
-            --jq .sha)"
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$tag_object" >/dev/null
-          echo "Created tag $tag at $COMMIT."
-
-      # gh uploads the files to a new release and publishes it in the same command. The repository
-      # has immutable releases, so the files and the tag are fixed from then on. Publishing a
-      # (non-pre-)release starts publish.yaml.
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ steps.app_token.outputs.token }}
-        run: |
-          set -euo pipefail
-          tag="v$VERSION"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
-            echo "Release $tag is already published."
-            exit 0
-          fi
-          # A draft for this tag is left over from an attempt that stopped before publishing. Only
-          # this job's own drafts are replaced; anything else needs a person to look at it.
-          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
-            --jq ".[] | select(.draft and .tag_name == \"$tag\") | \"\(.id) \(.author.login)\"" |
-            while read -r id author; do
-              [[ "$author" == "coder-code-server-release[bot]" ]] || { echo "::error::Draft release $id for $tag was made by $author. Delete it, then re-run."; exit 1; }
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
-              echo "Deleted the unfinished draft $id for $tag."
-            done
-          args=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes/release-notes.md")
+          [[ ${#files[@]} -gt 0 ]] || fail "No release files were built."
+          {
+            echo "Built from $COMMIT by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo
+            echo "Publish with: gh release edit $tag --repo $GITHUB_REPOSITORY --target $COMMIT --draft=false"
+            echo
+            echo '```'
+            (cd release-files && sha256sum *)
+            echo '```'
+          } > "$RUNNER_TEMP/notes.md"
+          args=(--repo "$GITHUB_REPOSITORY" --draft --target "$COMMIT" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md")
           if [[ "$PRERELEASE" == "true" ]]; then
             args+=(--prerelease)
           fi
-          gh release create "$tag" "${args[@]}" release-files/*
-          echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+          gh release create "$tag" "${args[@]}" "${files[@]}"
+          echo "Drafted $tag at $COMMIT."
